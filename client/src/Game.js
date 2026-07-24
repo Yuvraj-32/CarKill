@@ -15,6 +15,8 @@ export class Game {
         this.playerName = playerName;
         this.vehicleType = vehicleType;
         this.isDead = false;
+        this.isDying = false;        // playing the hazard blast animation
+        this._deathPending = null;   // killer label to show when the blast ends
         this.isInvulnerable = false;
         this.remotePlayers = {};     // id -> Car
         this.lastCollisionTime = {}; // id -> timestamp
@@ -121,7 +123,10 @@ export class Game {
         const delta = this.clock.getDelta();
 
         // 1. Input → physics (local car)
-        if (!this.isDead) {
+        if (this.isDying) {
+            // Playing the hazard blast animation — no player control.
+            this._updateDying(delta);
+        } else if (!this.isDead) {
             const input = {
                 forward:  this.keys['KeyW'] || this.keys['ArrowUp'],
                 backward: this.keys['KeyS'] || this.keys['ArrowDown'],
@@ -145,19 +150,15 @@ export class Game {
                 this.player.speed *= 0.5;
             }
 
-            // Pit collision — fall in = death + lose points
+            // Pit collision — drive in and the vehicle is blasted apart
             const pit = this.world.checkPitCollision(this.player.group.position);
             if (pit) {
-                this.network.sendPitFall();
-                if (this.audio) this.audio.playExplosion();
-                this.player.speed = 0;
+                this._triggerHazardBlast('pit');
             }
 
-            // River collision — fall in = death (unless on bridge or flying over)
+            // River collision — fall in = blast (unless on bridge or flying over)
             if (this.player.group.position.y <= 0.1 && this.world.checkRiverCollision(this.player.group.position)) {
-                this.network.sendRiverFall();
-                if (this.audio) this.audio.playExplosion();
-                this.player.speed = 0;
+                this._triggerHazardBlast('river');
             }
 
             // Ramp boost & Air physics
@@ -184,14 +185,14 @@ export class Game {
                 }
             }
 
-            // Coin collection
-            const collected = this.particles.collectCoins(this.player.getPosition());
-            if (collected.length > 0) {
-                if (this.audio) this.audio.playCoin();
-                const total = collected.reduce((a, b) => a + b, 0);
-                this.coins += total;
-                this.hud.updateCoins(this.coins);
-                this.network.sendCollectCoin(total);
+            // Coin collection — coins are server-authoritative. Claim the
+            // nearest one and remove it locally right away so we don't keep
+            // re-sending the same coin every frame; the server validates the
+            // pickup and broadcasts the authoritative coin total + removal.
+            const coinId = this.particles.getCollectibleCoinId(this.player.getPosition());
+            if (coinId) {
+                this.network.sendCollectCoin(coinId);
+                this.particles.removeCoin(coinId);
             }
         }
 
@@ -221,7 +222,7 @@ export class Game {
         }
 
         // 3. Check local-vs-remote collisions
-        if (!this.isDead && !this.isInvulnerable) {
+        if (!this.isDead && !this.isDying && !this.isInvulnerable) {
             this._checkCollisions();
         }
 
@@ -346,6 +347,11 @@ export class Game {
 
         for (const id in this.remotePlayers) {
             const remote = this.remotePlayers[id];
+
+            // Skip dead/hidden remotes — their car sits at a stale position
+            // until they respawn, and ramming a corpse must not deal damage.
+            if (remote.health <= 0 || !remote.group.visible) continue;
+
             const rPos = remote.getPosition();
             const rRadius = remote.getRadius();
 
@@ -366,8 +372,10 @@ export class Game {
 
                 const force = Math.min(impactSpeed, 50);
 
-                // Send to server
-                this.network.sendCollision(id, force);
+                // Damage is decided server-side (authoritative collision
+                // detection). This block only produces local visual/physical
+                // feedback — knockback, shake, spark particles — so the hit
+                // feels responsive before the server's playerHit arrives.
 
                 // Visual feedback
                 this.shakeAmount = force * 0.1;
@@ -457,7 +465,9 @@ export class Game {
         });
 
         net.on('playerHit', (data) => {
-            if (!this.isDead) {
+            // Respect spawn protection: while invulnerable, ignore incoming
+            // damage so the 2s post-respawn window actually shields the player.
+            if (!this.isDead && !this.isInvulnerable) {
                 this.player.takeDamage(data.damage);
                 this.shakeAmount = 0.8;
                 this.flashAlpha = 0.5;
@@ -492,16 +502,25 @@ export class Game {
                 ? this.player
                 : this.remotePlayers[data.victimId];
 
-            if (victimCar) {
+            // The local hazard blast already produced its own explosion via
+            // _triggerHazardBlast — don't stack a second one on top.
+            const alreadyBlasting = data.victimId === net.id && this.isDying;
+            if (victimCar && !alreadyBlasting) {
                 const deathPos = victimCar.getPosition().clone();
                 deathPos.y = 0.5;
                 this.particles.spawnExplosion(deathPos);
                 if (this.audio) this.audio.playExplosion();
-                this.particles.spawnCoins(deathPos, 5);
+                // Coins are spawned by the server and arrive via 'coinsSpawned'.
             }
 
             if (data.victimId === net.id) {
-                this._onDeath(data.killerName);
+                if (this.isDying) {
+                    // Defer the respawn screen until the blast animation ends;
+                    // record the authoritative killer label for _updateDying.
+                    this._deathPending = data.killerName;
+                } else {
+                    this._onDeath(data.killerName);
+                }
             }
 
             // Hide remote victim
@@ -528,6 +547,18 @@ export class Game {
         net.on('coinCollected', (data) => {
             this.coins = data.coins;
             this.hud.updateCoins(this.coins);
+            if (this.audio) this.audio.playCoin();
+        });
+
+        // ---- Server-authoritative coins ----
+        net.on('coinsState', (coins) => {
+            coins.forEach(c => this.particles.addCoin(c.id, c.x3d, c.z3d, c.value));
+        });
+        net.on('coinsSpawned', (coins) => {
+            coins.forEach(c => this.particles.addCoin(c.id, c.x3d, c.z3d, c.value));
+        });
+        net.on('coinsRemoved', (ids) => {
+            this.particles.removeCoins(ids);
         });
 
         // ---- Match system events ----
@@ -564,9 +595,13 @@ export class Game {
             this.world = new World(this.scene, data.theme, data.seed);
             this.hud.showThemeLabel(data.theme);
             this.hud.setUITheme(data.theme);
+            // Server clears coins on a new round; drop the local meshes too.
+            this.particles.clearAllCoins();
         });
 
         net.on('roundReset', (players) => {
+            // Fresh round — clear any coins left over from the previous one.
+            this.particles.clearAllCoins();
             // Respawn all players
             players.forEach(p => {
                 if (p.id === net.id) {
@@ -611,9 +646,78 @@ export class Game {
     // ========================================================================
 
     _sendPosition() {
-        if (!this.network || !this.player || this.isDead) return;
+        if (!this.network || !this.player || this.isDead || this.isDying) return;
         const pos = this.player.getPosition();
         this.network.sendPosition(pos.x, pos.z, this.player.angle, this.player.speed);
+    }
+
+    // ========================================================================
+    // Hazard blast (pit / river) — dramatic vehicle destruction
+    // ========================================================================
+
+    /**
+     * _triggerHazardBlast — Called the instant the local vehicle drives into a
+     * pit or the river. Launches and tumbles the car, fires a big blast at the
+     * impact point, kicks the camera, and reports the fall to the server. The
+     * actual death (respawn shop) is deferred until the blast animation ends.
+     */
+    _triggerHazardBlast(type) {
+        if (this.isDead || this.isDying) return;
+        this.isDying = true;
+        this._dyingTimer = 0;
+        // Default killer label; the server's authoritative name overrides it.
+        this._deathPending = type === 'river' ? '🌊 The River' : '💀 The Pit';
+
+        // Launch the vehicle skyward and set the body tumbling.
+        this.player.speed = 0;
+        this.player.velocityY = 24;
+        this._blastSpin = (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 6);
+
+        // Big blast at the vehicle.
+        const pos = this.player.getPosition().clone();
+        pos.y = 0.6;
+        this.particles.spawnBlast(pos, 1.8);
+
+        // Camera + screen juice.
+        this.shakeAmount = 3.0;
+        this.flashAlpha = 1.0;
+        if (this.audio) this.audio.playExplosion();
+
+        // Tell the server (once).
+        if (type === 'river') this.network.sendRiverFall();
+        else this.network.sendPitFall();
+    }
+
+    /**
+     * _updateDying — Per-frame blast animation: the launched car arcs up,
+     * tumbles, and trails fire before the death screen appears (~0.8s).
+     */
+    _updateDying(delta) {
+        const car = this.player;
+        this._dyingTimer += delta;
+
+        // Ballistic launch: rise then fall (through the floor, into the pit).
+        car.velocityY = (car.velocityY || 0) - 40 * delta;
+        car.group.position.y += car.velocityY * delta;
+
+        // Tumble the body (not the whole group, so the camera stays sane).
+        if (car.chassis) {
+            car.chassis.rotation.x += this._blastSpin * delta;
+            car.chassis.rotation.z += this._blastSpin * 0.6 * delta;
+        }
+
+        // Trail of embers as it tumbles.
+        if (Math.random() < 0.6) {
+            this.particles.spawnCollision(car.getPosition(), 0.6);
+        }
+
+        // End of the animation → show the respawn screen.
+        if (this._dyingTimer >= 0.8) {
+            this.isDying = false;
+            const killer = this._deathPending || '💀 The Pit';
+            this._deathPending = null;
+            this._onDeath(killer);
+        }
     }
 
     // ========================================================================
@@ -631,6 +735,8 @@ export class Game {
 
     _onRespawn(x, z, newVehicleType) {
         this.isDead = false;
+        this.isDying = false;
+        this._deathPending = null;
         this.rampBoostY = 0;
 
         // If vehicle type changed, rebuild the car

@@ -1,5 +1,5 @@
 // ============================================================
-// index.js — ClashWars main server entry point
+// index.js — Vehikill main server entry point
 // Express static file server + Socket.io real-time game server
 // ============================================================
 
@@ -25,6 +25,20 @@ const io = new Server(server, {
 const room = new GameRoom();
 
 // ============================================================
+// Lightweight per-socket rate limiter
+// Drops an event if it arrives sooner than `minIntervalMs` after the
+// last accepted one of the same type. Protects the server from a client
+// (buggy or malicious) spamming movement/coin/respawn packets.
+// ============================================================
+function rateLimited(socket, event, minIntervalMs) {
+    const now = Date.now();
+    socket.data.rl = socket.data.rl || {};
+    if (now - (socket.data.rl[event] || 0) < minIntervalMs) return true;
+    socket.data.rl[event] = now;
+    return false;
+}
+
+// ============================================================
 // Socket event handling
 // ============================================================
 io.on('connection', (socket) => {
@@ -34,7 +48,11 @@ io.on('connection', (socket) => {
     // playerJoin — A new player enters the arena
     // ----------------------------------------------------------
     socket.on('playerJoin', (data) => {
-        const name        = data.name || 'Anonymous';
+        if (rateLimited(socket, 'playerJoin', 1000)) return;
+        data = data || {};
+        // Sanitise the display name: trim, cap length, fall back to Anonymous.
+        const rawName     = typeof data.name === 'string' ? data.name.trim() : '';
+        const name        = rawName ? rawName.slice(0, 20) : 'Anonymous';
         const vehicleType = data.vehicleType || 'car';
 
         const player = room.addPlayer(socket.id, name, vehicleType);
@@ -46,106 +64,59 @@ io.on('connection', (socket) => {
         // Send the full game state only to the joining player
         socket.emit('currentPlayers', room.getGameState());
 
-        // Send map config and current match timer to joining player
+        // Send map config, current match timer, and existing coins
         socket.emit('mapConfig', room.getMapConfig());
         socket.emit('matchTimer', { timeLeft: room.matchTimeLeft, state: room.matchState });
+        socket.emit('coinsState', room.getCoins());
 
         // Broadcast updated leaderboard
         io.emit('leaderboard', room.getLeaderboard());
     });
 
     // ----------------------------------------------------------
-    // playerMove — Client-authoritative position update
+    // playerMove — Client reports its own position (validated server-side)
     // ----------------------------------------------------------
     socket.on('playerMove', (data) => {
+        if (rateLimited(socket, 'playerMove', 25)) return;
         room.updatePlayerPosition(socket.id, data);
-    });
-
-    // ----------------------------------------------------------
-    // collision — Ram / crash event between two vehicles
-    // ----------------------------------------------------------
-    socket.on('collision', (data) => {
-        const result = room.handleCollision(socket.id, data.targetId, data.force);
-
-        if (!result.valid) return;
-
-        // Notify the target that they took damage
-        io.to(data.targetId).emit('playerHit', {
-            damage: result.damage,
-            force: data.force,
-            attackerX: result.attackerX,
-            attackerY: result.attackerY
-        });
-
-        // --- If the target was killed ---
-        if (result.killed) {
-            // Broadcast death to all clients
-            io.emit('playerDied', {
-                killerId:   result.killer.id,
-                killerName: result.killer.name,
-                victimId:   result.victim.id,
-                victimName: result.victim.name
-            });
-
-            // No auto-respawn — client sends 'requestRespawn'
-
-            // Update leaderboard after a kill
-            io.emit('leaderboard', room.getLeaderboard());
-        }
     });
 
     // ----------------------------------------------------------
     // pitFall — Player fell into a pit hole
     // ----------------------------------------------------------
     socket.on('pitFall', () => {
-        const victim = room.handlePitFall(socket.id);
-        if (!victim) return;
-
-        io.emit('playerDied', {
-            killerId:   null,
-            killerName: '💀 The Pit',
-            victimId:   socket.id,
-            victimName: victim.name
-        });
-
-        // No auto-respawn — client sends 'requestRespawn'
-
-        io.emit('leaderboard', room.getLeaderboard());
-    });
-
-    // ----------------------------------------------------------
-    // collectCoin — Player picked up a coin from the ground
-    // ----------------------------------------------------------
-    socket.on('collectCoin', (data) => {
-        const player = room.players.get(socket.id);
-        if (!player) return;
-        player.coins += (data.value || 1);
-        socket.emit('coinCollected', { coins: player.coins });
+        if (rateLimited(socket, 'hazardFall', 200)) return;
+        handleHazardDeath(socket.id, '💀 The Pit');
     });
 
     // ----------------------------------------------------------
     // riverFall — Player fell into the river
     // ----------------------------------------------------------
     socket.on('riverFall', () => {
-        const victim = room.handleRiverFall(socket.id);
-        if (!victim) return;
+        if (rateLimited(socket, 'hazardFall', 200)) return;
+        handleHazardDeath(socket.id, '🌊 The River');
+    });
 
-        io.emit('playerDied', {
-            killerId:   null,
-            killerName: '🌊 The River',
-            victimId:   socket.id,
-            victimName: victim.name
-        });
+    // ----------------------------------------------------------
+    // collectCoin — Player claims a specific coin (validated server-side)
+    // ----------------------------------------------------------
+    socket.on('collectCoin', (data) => {
+        if (rateLimited(socket, 'collectCoin', 20)) return;
+        const coinId = data && data.coinId;
+        if (typeof coinId !== 'string') return;
 
-        // No auto-respawn — client sends 'requestRespawn'
+        const result = room.collectCoin(socket.id, coinId);
+        if (!result) return; // already taken, too far, or dead
 
-        io.emit('leaderboard', room.getLeaderboard());
+        io.emit('coinsRemoved', [result.coinId]);
+        socket.emit('coinCollected', { coins: result.coins });
     });
 
     // ----------------------------------------------------------
     // requestRespawn — Player clicked respawn (with optional upgrade)
     // ----------------------------------------------------------
     socket.on('requestRespawn', (data) => {
+        if (rateLimited(socket, 'requestRespawn', 500)) return;
         const vehicleType = (data && data.vehicleType) || 'car';
         const player = room.respawnWithUpgrade(socket.id, vehicleType);
         if (!player) return;
@@ -177,10 +148,49 @@ io.on('connection', (socket) => {
 });
 
 // ============================================================
+// Shared: a player dying to an environmental hazard (pit/river)
+// ============================================================
+function handleHazardDeath(socketId, killerLabel) {
+    const victim = room.handlePitFall(socketId);
+    if (!victim) return;
+
+    io.emit('playerDied', {
+        killerId:   null,
+        killerName: killerLabel,
+        victimId:   socketId,
+        victimName: victim.name
+    });
+
+    // Drop coins at the death location, same as a combat kill.
+    const coins = room.spawnDeathCoins(victim.x, victim.y);
+    if (coins.length) io.emit('coinsSpawned', coins);
+
+    io.emit('leaderboard', room.getLeaderboard());
+}
+
+// ============================================================
 // Server tick loop — 20 Hz (every 50 ms)
-// Broadcasts authoritative game state to all connected clients
+// Runs authoritative collision detection, then broadcasts state.
 // ============================================================
 setInterval(() => {
+    const { hits, deaths, coinSpawns } = room.stepCollisions();
+
+    // Damage notifications (targeted to each victim for knockback + FX)
+    hits.forEach(h => {
+        io.to(h.victimId).emit('playerHit', {
+            damage:    h.damage,
+            force:     h.force,
+            attackerX: h.attackerX,
+            attackerY: h.attackerY
+        });
+    });
+
+    // Deaths + resulting coin drops
+    deaths.forEach(d => io.emit('playerDied', d));
+    if (coinSpawns.length) io.emit('coinsSpawned', coinSpawns);
+    if (deaths.length)     io.emit('leaderboard', room.getLeaderboard());
+
+    // Authoritative world snapshot
     io.emit('gameState', room.getGameState());
 }, 50);
 
@@ -188,6 +198,10 @@ setInterval(() => {
 // Match timer loop — runs every 1 second
 // ============================================================
 setInterval(() => {
+    // Cull expired coins regardless of match phase.
+    const expired = room.cullExpiredCoins();
+    if (expired.length) io.emit('coinsRemoved', expired);
+
     if (room.matchState !== 'playing') return;
 
     room.matchTimeLeft = Math.max(0, room.matchTimeLeft - 1);
@@ -224,5 +238,5 @@ setInterval(() => {
 // ============================================================
 const PORT = process.env.PORT || 3000;
 server.listen(PORT, () => {
-    console.log(`[ClashWars] Server running on port ${PORT}`);
+    console.log(`[Vehikill] Server running on port ${PORT}`);
 });

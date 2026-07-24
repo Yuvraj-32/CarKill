@@ -39,11 +39,6 @@ export class Network {
         this.socket.emit('playerMove', toServer(x3d, z3d, angle, speed));
     }
 
-    sendCollision(targetId, force) {
-        if (!this.socket) return;
-        this.socket.emit('collision', { targetId, force });
-    }
-
     sendPitFall() {
         if (!this.socket) return;
         this.socket.emit('pitFall');
@@ -54,9 +49,9 @@ export class Network {
         this.socket.emit('riverFall');
     }
 
-    sendCollectCoin(value) {
+    sendCollectCoin(coinId) {
         if (!this.socket) return;
-        this.socket.emit('collectCoin', { value });
+        this.socket.emit('collectCoin', { coinId });
     }
 
     requestRespawn(vehicleType) {
@@ -119,6 +114,17 @@ export class Network {
             this._emit('coinCollected', data);
         });
 
+        // Server-authoritative coins (positions in server units → mapped to 3D)
+        s.on('coinsState', (coins) => {
+            this._emit('coinsState', coins.map(c => this._mapCoin(c)));
+        });
+        s.on('coinsSpawned', (coins) => {
+            this._emit('coinsSpawned', coins.map(c => this._mapCoin(c)));
+        });
+        s.on('coinsRemoved', (ids) => {
+            this._emit('coinsRemoved', ids);
+        });
+
         // Match system events
         s.on('mapConfig', (data) => {
             this._emit('mapConfig', data);
@@ -145,6 +151,11 @@ export class Network {
             z3d: pos.z,
             angle: p.angle
         };
+    }
+
+    _mapCoin(c) {
+        const pos = fromServer(c.x, c.y);
+        return { id: c.id, x3d: pos.x, z3d: pos.z, value: c.value };
     }
 
     _emit(event, data) {

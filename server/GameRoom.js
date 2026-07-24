@@ -18,7 +18,27 @@ class GameRoom {
         // Map generation — randomised each round
         this.mapSeed  = Math.floor(Math.random() * 1000000);
         this.mapTheme = ['wasteland', 'toxic', 'storm'][Math.floor(Math.random() * 3)];
+
+        // --- Server-authoritative coins ---
+        /** @type {Map<string, object>} coinId → { id, x, y, value, expiresAt } */
+        this.coins          = new Map();
+        this._coinIdCounter = 0;
+
+        // --- Collision cooldowns (pairKey → last-hit timestamp ms) ---
+        this._collisionCooldowns = new Map();
     }
+
+    /** Spawn-protection window in ms (must match the client respawn flash). */
+    static get SPAWN_PROTECTION_MS() { return 2000; }
+
+    /** Minimum ms between damaging hits on the same pair of players. */
+    static get COLLISION_COOLDOWN_MS() { return 300; }
+
+    /** How long a dropped coin lingers before it despawns (ms). */
+    static get COIN_LIFETIME_MS() { return 30000; }
+
+    /** Distance (server units) within which a player may collect a coin. */
+    static get COIN_PICKUP_RANGE() { return 60; }
 
     // ----------------------------------------------------------
     // Player lifecycle
@@ -46,6 +66,12 @@ class GameRoom {
         const player = this.players.get(id);
         if (!player) return null;
         this.players.delete(id);
+
+        // Drop any collision-cooldown entries that reference this player.
+        this._collisionCooldowns.forEach((_, key) => {
+            if (key.includes(id)) this._collisionCooldowns.delete(key);
+        });
+
         return player;
     }
 
@@ -60,12 +86,18 @@ class GameRoom {
      */
     updatePlayerPosition(id, data) {
         const player = this.players.get(id);
-        if (!player) return;
+        if (!player || !data) return;
 
-        player.x     = data.x;
-        player.y     = data.y;
-        player.angle = data.angle;
-        player.speed = data.speed;
+        // Reject malformed packets: coordinates must be finite numbers.
+        // A single NaN/undefined would otherwise poison the shared game state
+        // and break every distance calculation that reads this player.
+        if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
+
+        const MAX = PlayerManager.ARENA_WIDTH;
+        player.x     = Math.max(0, Math.min(MAX, data.x));
+        player.y     = Math.max(0, Math.min(MAX, data.y));
+        player.angle = Number.isFinite(data.angle) ? data.angle : player.angle;
+        player.speed = Number.isFinite(data.speed) ? data.speed : 0;
     }
 
     // ----------------------------------------------------------
@@ -73,63 +105,154 @@ class GameRoom {
     // ----------------------------------------------------------
 
     /**
-     * handleCollision — Process a ram/collision between two players.
+     * stepCollisions — Server-authoritative collision detection.
      *
-     * Validation:
-     *   1. Both attacker and target must exist.
-     *   2. Distance between them must be < 150 px.
-     *   3. Force is capped at 50; damage = force / 5 (max 10 per hit).
+     * Called once per server tick. Scans every unique pair of players and,
+     * where their vehicles overlap, deals damage using only the server's own
+     * position/speed data — the client no longer reports hits, so it cannot
+     * fabricate them. The faster-moving vehicle is treated as the attacker.
      *
-     * @param {string} attackerId - Socket id of the ramming player
-     * @param {string} targetId  - Socket id of the target player
-     * @param {number} force     - Raw collision force from the client
-     * @returns {object} Result: { valid, damage, killed, killer, victim }
+     * @returns {{hits: object[], deaths: object[], coinSpawns: object[]}}
+     *   hits       — { victimId, damage, force, attackerX, attackerY }
+     *   deaths     — { killerId, killerName, victimId, victimName }
+     *   coinSpawns — coin objects to broadcast (from death drops)
      */
-    handleCollision(attackerId, targetId, force) {
-        // Block all damage while the celebration phase is active
-        if (this.matchState === 'celebrating') {
-            return { valid: false, damage: 0, killed: false, killer: null, victim: null };
+    stepCollisions() {
+        const hits = [];
+        const deaths = [];
+        const coinSpawns = [];
+
+        // No combat during the celebration phase between rounds.
+        if (this.matchState !== 'playing') return { hits, deaths, coinSpawns };
+
+        const now  = Date.now();
+        const list = Array.from(this.players.values());
+
+        for (let i = 0; i < list.length; i++) {
+            for (let j = i + 1; j < list.length; j++) {
+                const p1 = list[i];
+                const p2 = list[j];
+
+                // Both must be alive and past their spawn-protection window.
+                if (p1.health <= 0 || p2.health <= 0) continue;
+                if ((p1.invulnerableUntil && now < p1.invulnerableUntil) ||
+                    (p2.invulnerableUntil && now < p2.invulnerableUntil)) continue;
+
+                // Overlap test using real vehicle radii.
+                const dx = p1.x - p2.x;
+                const dy = p1.y - p2.y;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                const minDist = PlayerManager.getRadius(p1.vehicleType)
+                              + PlayerManager.getRadius(p2.vehicleType);
+                if (dist >= minDist) continue;
+
+                // Per-pair cooldown so a sustained overlap doesn't drain health
+                // every single tick (20×/s).
+                const key  = p1.id < p2.id ? `${p1.id}|${p2.id}` : `${p2.id}|${p1.id}`;
+                const last = this._collisionCooldowns.get(key) || 0;
+                if (now - last < GameRoom.COLLISION_COOLDOWN_MS) continue;
+
+                // Attacker = the faster vehicle. Server speed is client speed×10
+                // (see Network.SCALE); divide back to keep the original damage feel.
+                const attacker = Math.abs(p1.speed) >= Math.abs(p2.speed) ? p1 : p2;
+                const victim   = attacker === p1 ? p2 : p1;
+
+                const force = Math.min(Math.abs(attacker.speed) / 10, 50);
+                if (force < 3) continue; // ignore gentle bumps / idle overlap
+
+                this._collisionCooldowns.set(key, now);
+
+                const damage = Math.max(force * 0.4, 10);
+                victim.health -= damage;
+
+                if (victim.health <= 0) {
+                    victim.health = 0;
+                    attacker.kills += 1;
+                    attacker.coins += 5; // reward coins for a kill
+                    victim.deaths  += 1;
+                    deaths.push({
+                        killerId:   attacker.id,
+                        killerName: attacker.name,
+                        victimId:   victim.id,
+                        victimName: victim.name
+                    });
+                    coinSpawns.push(...this.spawnDeathCoins(victim.x, victim.y));
+                }
+
+                hits.push({
+                    victimId:  victim.id,
+                    damage:    damage,
+                    force:     force,
+                    attackerX: attacker.x,
+                    attackerY: attacker.y
+                });
+            }
         }
 
-        const attacker = this.players.get(attackerId);
-        const target   = this.players.get(targetId);
+        return { hits, deaths, coinSpawns };
+    }
 
-        if (!attacker || !target) {
-            return { valid: false, damage: 0, killed: false, killer: null, victim: null };
+    // ----------------------------------------------------------
+    // Coins (server-authoritative)
+    // ----------------------------------------------------------
+
+    /**
+     * spawnDeathCoins — Drop `count` coins scattered around (x, y).
+     * @returns {object[]} Broadcast-ready coin objects { id, x, y, value }
+     */
+    spawnDeathCoins(x, y, count = 5) {
+        const spawned = [];
+        for (let i = 0; i < count; i++) {
+            const coin = {
+                id:        `c${this._coinIdCounter++}`,
+                x:         x + (Math.random() - 0.5) * 60,
+                y:         y + (Math.random() - 0.5) * 60,
+                value:     1,
+                expiresAt: Date.now() + GameRoom.COIN_LIFETIME_MS
+            };
+            this.coins.set(coin.id, coin);
+            spawned.push({ id: coin.id, x: coin.x, y: coin.y, value: coin.value });
         }
+        return spawned;
+    }
 
-        // Distance check — increased to 400 for 3D coordinate sync tolerance
-        const dx   = attacker.x - target.x;
-        const dy   = attacker.y - target.y;
-        const dist = Math.sqrt(dx * dx + dy * dy);
-        if (dist >= 400) {
-            return { valid: false, damage: 0, killed: false, killer: null, victim: null };
-        }
+    /**
+     * collectCoin — Award a coin to a player if they're genuinely near it.
+     * Validates existence + distance server-side so a client can't claim
+     * coins it isn't touching, and the first claimant wins (no double credit).
+     * @returns {{coins: number, coinId: string}|null}
+     */
+    collectCoin(playerId, coinId) {
+        const player = this.players.get(playerId);
+        const coin   = this.coins.get(coinId);
+        if (!player || !coin || player.health <= 0) return null;
 
-        // Damage: force * 0.4, minimum 10 — ~5 strong hits kills a car (80 HP)
-        const cappedForce = Math.min(force, 50);
-        const damage      = Math.max(cappedForce * 0.4, 10);
+        const dx = player.x - coin.x;
+        const dy = player.y - coin.y;
+        if (Math.sqrt(dx * dx + dy * dy) > GameRoom.COIN_PICKUP_RANGE) return null;
 
-        target.health -= damage;
-        let killed = false;
+        this.coins.delete(coinId);
+        player.coins += coin.value;
+        return { coins: player.coins, coinId };
+    }
 
-        if (target.health <= 0) {
-            target.health = 0;
-            killed = true;
-            attacker.kills += 1;
-            attacker.coins += 5;  // reward coins for kill
-            target.deaths  += 1;
-        }
+    /** getCoins — Full coin list for syncing a newly joined client. */
+    getCoins() {
+        return Array.from(this.coins.values())
+            .map(c => ({ id: c.id, x: c.x, y: c.y, value: c.value }));
+    }
 
-        return {
-            valid:  true,
-            damage: damage,
-            killed: killed,
-            killer: attacker,
-            victim: target,
-            attackerX: attacker.x,
-            attackerY: attacker.y
-        };
+    /** cullExpiredCoins — Remove timed-out coins; returns their ids. */
+    cullExpiredCoins() {
+        const now = Date.now();
+        const removed = [];
+        this.coins.forEach((coin, id) => {
+            if (now >= coin.expiresAt) {
+                this.coins.delete(id);
+                removed.push(id);
+            }
+        });
+        return removed;
     }
 
     // ----------------------------------------------------------
@@ -146,16 +269,21 @@ class GameRoom {
         this.matchTimeLeft = this.matchDuration;
         this.matchState    = 'playing';
 
+        // Fresh round — clear leftover coins and stale collision cooldowns.
+        this.coins.clear();
+        this._collisionCooldowns.clear();
+
         // Reset all player scores and respawn at new positions
         this.players.forEach(player => {
             player.kills  = 0;
             player.deaths = 0;
             player.coins  = 0;
-            const spawn   = require('./PlayerManager').getRandomSpawnPoint();
+            const spawn   = PlayerManager.getRandomSpawnPoint();
             player.health = player.maxHealth;
             player.x      = spawn.x;
             player.y      = spawn.y;
             player.speed  = 0;
+            player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
         });
     }
 
@@ -196,6 +324,7 @@ class GameRoom {
         player.x      = spawn.x;
         player.y      = spawn.y;
         player.speed  = 0;
+        player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
     }
 
     /**
@@ -227,13 +356,14 @@ class GameRoom {
         player.x = spawn.x;
         player.y = spawn.y;
         player.speed = 0;
+        player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
 
         return player;
     }
 
     /**
-     * handlePitFall — Player fell into a pit. Increment deaths,
-     * decrement kills (min 0), and set health to 0.
+     * handlePitFall — Player died to an environmental hazard (pit or river).
+     * Increment deaths, decrement kills (min 0), and set health to 0.
      */
     handlePitFall(id) {
         const player = this.players.get(id);
@@ -245,13 +375,6 @@ class GameRoom {
         if (player.kills > 0) player.kills -= 1;
 
         return player;
-    }
-
-    /**
-     * handleRiverFall — Player fell into the river. Same as pit fall.
-     */
-    handleRiverFall(id) {
-        return this.handlePitFall(id);
     }
 
     // ----------------------------------------------------------

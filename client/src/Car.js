@@ -627,9 +627,12 @@ export class Car {
     respawn(x, z) {
         this.health = this.maxHealth;
         this.speed = 0;
+        this.velocityY = 0;
         this.group.position.set(x, 0, z);
-        this.group.rotation.y = 0;
+        this.group.rotation.set(0, 0, 0);
         this.angle = 0;
+        // Undo any blast tumble applied to the body.
+        if (this.chassis) this.chassis.rotation.set(0, 0, 0);
     }
 
     getPosition() {

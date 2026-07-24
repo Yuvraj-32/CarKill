@@ -4,12 +4,24 @@
 // ============================================================
 
 // --- Vehicle type definitions with combat/physics stats ---
+// `radius` is the collision radius in server units. It mirrors the client's
+// getRadius() (bodyL / 2 in 3D units) scaled by Network.SCALE (×10), so
+// server-side collision detection matches what the player sees.
 const VEHICLE_TYPES = {
-    car:    { maxSpeed: 400, maxHealth:  80, turnSpeed: 220, drag: 300, width: 40, height: 20 },
-    pickup: { maxSpeed: 320, maxHealth: 120, turnSpeed: 180, drag: 350, width: 48, height: 24 },
-    van:    { maxSpeed: 250, maxHealth: 180, turnSpeed: 140, drag: 400, width: 56, height: 28 },
-    tank:   { maxSpeed: 180, maxHealth: 280, turnSpeed: 100, drag: 500, width: 64, height: 36 }
+    car:    { maxSpeed: 400, maxHealth:  80, turnSpeed: 220, drag: 300, width: 40, height: 20, radius: 20 },
+    pickup: { maxSpeed: 320, maxHealth: 120, turnSpeed: 180, drag: 350, width: 48, height: 24, radius: 22.5 },
+    van:    { maxSpeed: 250, maxHealth: 180, turnSpeed: 140, drag: 400, width: 56, height: 28, radius: 25 },
+    tank:   { maxSpeed: 180, maxHealth: 280, turnSpeed: 100, drag: 500, width: 64, height: 36, radius: 27.5 }
 };
+
+/**
+ * getRadius(vehicleType)
+ * Collision radius (server units) for a vehicle type, defaulting to car.
+ */
+function getRadius(vehicleType) {
+    const type = VEHICLE_TYPES[vehicleType] ? vehicleType : 'car';
+    return VEHICLE_TYPES[type].radius;
+}
 
 // --- Arena dimensions ---
 const ARENA_WIDTH  = 3000;
@@ -82,7 +94,10 @@ function createPlayer(id, name, vehicleType) {
         deaths:      0,
         vehicleType: type,
         color:       getRandomColor(),
-        coins:       0
+        coins:       0,
+        // Timestamp (ms) until which the player cannot take damage.
+        // Set by GameRoom on join/respawn for spawn protection.
+        invulnerableUntil: Date.now() + 2000
     };
 }
 
@@ -93,5 +108,6 @@ module.exports = {
     ARENA_HEIGHT,
     createPlayer,
     getRandomColor,
-    getRandomSpawnPoint
+    getRandomSpawnPoint,
+    getRadius
 };

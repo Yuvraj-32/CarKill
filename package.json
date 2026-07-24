@@ -1,7 +1,7 @@
 {
-  "name": "clashwars",
+  "name": "vehikill",
   "version": "1.0.0",
-  "description": "ClashWars - Multiplayer Vehicular Combat Arena",
+  "description": "Vehikill - Multiplayer Vehicular Combat Arena",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",

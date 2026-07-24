@@ -50,9 +50,12 @@ export class ParticleSystem {
         this._points.frustumCulled = false;
         scene.add(this._points);
 
-        // ---- Coins: still individual meshes (need physics + collection) ----
-        this.coins  = [];
-        this.bursts = []; // kept for coin compat only
+        // ---- Coins: server-authoritative. Keyed by the server's coin id;
+        //      the client only renders/animates them and reports pickups. ----
+        this.coins = new Map(); // id -> THREE.Mesh
+
+        // ---- Blast shockwaves (expanding ring + flash light) ----
+        this._blasts = []; // { ring, light, age, life }
     }
 
     // -------------------------------------------------------------------------
@@ -144,16 +147,17 @@ export class ParticleSystem {
         );
     }
 
-    spawnExplosion(position) {
+    spawnExplosion(position, scale = 1) {
         const expColors = [[1,0.13,0],[1,0.33,0],[1,0.53,0],[1,0.8,0],[1,1,0],[0.65,0,0],[1,0.65,0]];
         // Fire particles
-        for (let i = 0; i < 35; i++) {
+        const fireCount = Math.floor(35 * scale);
+        for (let i = 0; i < fireCount; i++) {
             const [r,g,b] = expColors[Math.floor(Math.random() * expColors.length)];
-            const speed = 5 + Math.random()*15;
+            const speed = (5 + Math.random()*15) * scale;
             this._spawn(
-                position.x + (Math.random()-0.5)*2,
+                position.x + (Math.random()-0.5)*2*scale,
                 position.y + 0.5 + Math.random()*1,
-                position.z + (Math.random()-0.5)*2,
+                position.z + (Math.random()-0.5)*2*scale,
                 (Math.random()-0.5)*speed, Math.random()*speed*0.8+4, (Math.random()-0.5)*speed,
                 r, g, b,
                 0.6 + Math.random()*0.7,
@@ -162,13 +166,14 @@ export class ParticleSystem {
             );
         }
         // Smoke
-        for (let i = 0; i < 12; i++) {
+        const smokeCount = Math.floor(12 * scale);
+        for (let i = 0; i < smokeCount; i++) {
             const gv = 0.25 + Math.random()*0.15;
-            const speed2 = 2 + Math.random()*4;
+            const speed2 = (2 + Math.random()*4) * scale;
             this._spawn(
-                position.x + (Math.random()-0.5)*2,
+                position.x + (Math.random()-0.5)*2*scale,
                 position.y + 0.8,
-                position.z + (Math.random()-0.5)*2,
+                position.z + (Math.random()-0.5)*2*scale,
                 (Math.random()-0.5)*speed2, 1+Math.random()*3, (Math.random()-0.5)*speed2,
                 gv, gv, gv,
                 0.9 + Math.random()*0.6,
@@ -178,70 +183,112 @@ export class ParticleSystem {
         }
     }
 
-    // -------------------------------------------------------------------------
-    // Coins — kept as meshes for physics/collection interaction
-    // -------------------------------------------------------------------------
+    /**
+     * spawnBlast — A dramatic explosion for hazard deaths: a big fireball,
+     * flung debris, an expanding ground shockwave ring, and a brief flash of
+     * light. Used when a vehicle is destroyed by a pit or the river.
+     */
+    spawnBlast(position, scale = 1.8) {
+        // Core fireball + smoke
+        this.spawnExplosion(position, scale);
 
-    spawnCoins(position, coinCount = 5) {
-        const particles = [];
-        this.coins = this.coins || [];
-
-        for (let i = 0; i < coinCount; i++) {
-            const geo = new THREE.CylinderGeometry(0.3, 0.3, 0.08, 12);
-            const mat = new THREE.MeshStandardMaterial({
-                color: 0xffd700, emissive: 0xffaa00, emissiveIntensity: 0.4,
-                metalness: 0.9, roughness: 0.2
-            });
-            const coin = new THREE.Mesh(geo, mat);
-
-            coin.position.set(
-                position.x + (Math.random()-0.5)*2,
-                1 + Math.random()*2,
-                position.z + (Math.random()-0.5)*2
+        // Flung debris — dark chunks arcing outward
+        const debrisCount = Math.floor(14 * scale);
+        for (let i = 0; i < debrisCount; i++) {
+            const speed = (6 + Math.random()*14) * scale;
+            const c = 0.12 + Math.random()*0.1;
+            this._spawn(
+                position.x, (position.y || 0.5) + 0.3, position.z,
+                (Math.random()-0.5)*speed, Math.random()*speed*0.6+7, (Math.random()-0.5)*speed,
+                c, c*0.75, c*0.55,
+                0.4 + Math.random()*0.4,
+                0.45 + Math.random()*0.3,
+                TYPE_EXPLOSION
             );
-            coin.rotation.x = Math.PI / 2;
-
-            const speed = 3 + Math.random()*6;
-            coin.userData.velocity = new THREE.Vector3(
-                (Math.random()-0.5)*speed, 3+Math.random()*5, (Math.random()-0.5)*speed
-            );
-            coin.userData.lifetime  = 15;
-            coin.userData.age       = 0;
-            coin.userData.isCoin    = true;
-            coin.userData.value     = 1;
-            coin.userData.spinSpeed = 3 + Math.random()*3;
-            coin.userData.settled   = false;
-
-            this.scene.add(coin);
-            particles.push(coin);
-            this.coins.push(coin);
         }
 
-        this.bursts.push(particles);
+        // Ground shockwave ring
+        const ringGeo = new THREE.RingGeometry(0.5, 0.9, 32);
+        const ringMat = new THREE.MeshBasicMaterial({
+            color: 0xffcc55, transparent: true, opacity: 0.85,
+            side: THREE.DoubleSide, depthWrite: false
+        });
+        const ring = new THREE.Mesh(ringGeo, ringMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(position.x, 0.15, position.z);
+        this.scene.add(ring);
+
+        // Brief flash of light
+        const light = new THREE.PointLight(0xff8822, 7, 45);
+        light.position.set(position.x, 2.5, position.z);
+        this.scene.add(light);
+
+        this._blasts.push({ ring, light, age: 0, life: 0.6 });
     }
 
-    collectCoins(playerPos, collectRadius = 3) {
-        if (!this.coins) return [];
-        const collected = [];
+    // -------------------------------------------------------------------------
+    // Coins — server-authoritative. The server owns positions and awards;
+    // the client just renders a spinning mesh per coin id and reports pickups.
+    // -------------------------------------------------------------------------
 
-        for (let i = this.coins.length - 1; i >= 0; i--) {
-            const coin = this.coins[i];
-            if (!coin.userData.settled) continue;
+    /** addCoin — Render a coin the server spawned. Ignores duplicate ids. */
+    addCoin(id, x, z, value = 1) {
+        if (this.coins.has(id)) return;
+
+        const geo = new THREE.CylinderGeometry(0.3, 0.3, 0.08, 12);
+        const mat = new THREE.MeshStandardMaterial({
+            color: 0xffd700, emissive: 0xffaa00, emissiveIntensity: 0.4,
+            metalness: 0.9, roughness: 0.2, transparent: true, opacity: 1
+        });
+        const coin = new THREE.Mesh(geo, mat);
+        coin.position.set(x, 0.5, z);
+        coin.rotation.x = Math.PI / 2;
+        coin.userData = {
+            value,
+            y0:        0.5,
+            age:       Math.random() * Math.PI * 2, // desync the bob/pulse
+            spinSpeed: 3 + Math.random() * 3
+        };
+
+        this.scene.add(coin);
+        this.coins.set(id, coin);
+    }
+
+    /** removeCoin — Despawn a single coin by id (collected or expired). */
+    removeCoin(id) {
+        const coin = this.coins.get(id);
+        if (!coin) return;
+        this.scene.remove(coin);
+        coin.geometry.dispose();
+        coin.material.dispose();
+        this.coins.delete(id);
+    }
+
+    /** removeCoins — Despawn a batch of coins by id. */
+    removeCoins(ids) {
+        ids.forEach(id => this.removeCoin(id));
+    }
+
+    /** clearAllCoins — Drop every coin (e.g. on a new round). */
+    clearAllCoins() {
+        this.removeCoins(Array.from(this.coins.keys()));
+    }
+
+    /**
+     * getCollectibleCoinId — Nearest coin id within `radius` of the player,
+     * or null. Used by the local player to decide when to claim a coin.
+     */
+    getCollectibleCoinId(playerPos, radius = 3) {
+        const r2 = radius * radius;
+        let bestId = null;
+        let bestD2 = r2;
+        for (const [id, coin] of this.coins) {
             const dx = playerPos.x - coin.position.x;
             const dz = playerPos.z - coin.position.z;
-            if (Math.sqrt(dx*dx + dz*dz) < collectRadius) {
-                collected.push(coin.userData.value);
-                this.scene.remove(coin);
-                coin.geometry.dispose();
-                coin.material.dispose();
-                this.coins.splice(i, 1);
-                for (const burst of this.bursts) {
-                    const idx = burst.indexOf(coin);
-                    if (idx !== -1) burst.splice(idx, 1);
-                }
-            }
+            const d2 = dx * dx + dz * dz;
+            if (d2 < bestD2) { bestD2 = d2; bestId = id; }
         }
-        return collected;
+        return bestId;
     }
 
     // -------------------------------------------------------------------------
@@ -296,54 +343,32 @@ export class ParticleSystem {
             needsUpdate = true;
         }
 
-        // Update coins (mesh-based, unchanged)
-        for (let b = this.bursts.length - 1; b >= 0; b--) {
-            const burst = this.bursts[b];
-            let alive = false;
-            for (let i = burst.length - 1; i >= 0; i--) {
-                const p = burst[i];
-                if (!p.userData.isCoin) continue;
-                p.userData.age += dt;
-                if (p.userData.age >= p.userData.lifetime) {
-                    this.scene.remove(p);
-                    p.geometry.dispose();
-                    p.material.dispose();
-                    if (this.coins) {
-                        const ci = this.coins.indexOf(p);
-                        if (ci !== -1) this.coins.splice(ci, 1);
-                    }
-                    burst.splice(i, 1);
-                    continue;
-                }
-                alive = true;
-                if (!p.userData.settled) {
-                    p.position.x += p.userData.velocity.x * dt;
-                    p.position.y += p.userData.velocity.y * dt;
-                    p.position.z += p.userData.velocity.z * dt;
-                    p.userData.velocity.y -= 12 * dt;
-                    if (p.position.y < 0.35) {
-                        p.position.y = 0.35;
-                        if (Math.abs(p.userData.velocity.y) < 1) {
-                            p.userData.settled = true;
-                            p.userData.velocity.set(0,0,0);
-                        } else {
-                            p.userData.velocity.y *= -0.4;
-                            p.userData.velocity.x *= 0.6;
-                            p.userData.velocity.z *= 0.6;
-                        }
-                    }
-                }
-                p.rotation.z += p.userData.spinSpeed * dt;
-                if (p.userData.settled) {
-                    const pulse = 0.3 + Math.sin(p.userData.age * 4) * 0.15;
-                    p.material.emissiveIntensity = pulse;
-                    if (p.userData.lifetime - p.userData.age < 3) {
-                        p.material.opacity = (p.userData.lifetime - p.userData.age) / 3;
-                        p.material.transparent = true;
-                    }
-                }
+        // Animate coins: gentle bob, spin, and emissive pulse. Positions are
+        // owned by the server; spawn/removal come in over the network.
+        for (const coin of this.coins.values()) {
+            coin.userData.age += dt;
+            coin.rotation.z += coin.userData.spinSpeed * dt;
+            coin.position.y = coin.userData.y0 + 0.15 + Math.sin(coin.userData.age * 3) * 0.15;
+            coin.material.emissiveIntensity = 0.3 + Math.sin(coin.userData.age * 4) * 0.15;
+        }
+
+        // Animate blast shockwaves: expand the ring, fade it and the light out.
+        for (let i = this._blasts.length - 1; i >= 0; i--) {
+            const b = this._blasts[i];
+            b.age += dt;
+            const t = b.age / b.life;
+            if (t >= 1) {
+                this.scene.remove(b.ring);
+                b.ring.geometry.dispose();
+                b.ring.material.dispose();
+                this.scene.remove(b.light);
+                this._blasts.splice(i, 1);
+                continue;
             }
-            if (!alive || burst.length === 0) this.bursts.splice(b, 1);
+            const s = 1 + t * 20;
+            b.ring.scale.set(s, s, s);
+            b.ring.material.opacity = 0.85 * (1 - t);
+            b.light.intensity = 7 * (1 - t);
         }
 
         if (needsUpdate) {
@@ -362,7 +387,14 @@ export class ParticleSystem {
             c.geometry.dispose();
             c.material.dispose();
         });
-        this.coins = [];
-        this.bursts = [];
+        this.coins.clear();
+
+        this._blasts.forEach(b => {
+            this.scene.remove(b.ring);
+            b.ring.geometry.dispose();
+            b.ring.material.dispose();
+            this.scene.remove(b.light);
+        });
+        this._blasts = [];
     }
 }
