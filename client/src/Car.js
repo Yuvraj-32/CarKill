@@ -118,15 +118,19 @@ function _getSharedMaterials() {
     if (_sharedMats) return _sharedMats;
     _sharedMats = {
         dark:      _shared(new THREE.MeshStandardMaterial({ map: _getRustTexture('#333333'), metalness: 0.6, roughness: 0.9 })),
-        glass:     _shared(new THREE.MeshStandardMaterial({ color: 0x88ccff, transparent: true, opacity: 0.45, metalness: 0.9, roughness: 0.1 })),
+        // Dark tinted window glass, double-sided so it reads from any angle
+        glass:     _shared(new THREE.MeshStandardMaterial({ color: 0x0e1a26, transparent: true, opacity: 0.82, metalness: 0.35, roughness: 0.08, side: THREE.DoubleSide, emissive: 0x0a1622, emissiveIntensity: 0.35 })),
         wheel:     _shared(new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.95 })),
         headlight: _shared(new THREE.MeshStandardMaterial({ color: 0xffffcc, emissive: 0xffffaa, emissiveIntensity: 0.9 })),
         taillight: _shared(new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.6 })),
         exhaust:   _shared(new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.8 })),
         plow:      _shared(new THREE.MeshStandardMaterial({ color: 0x444444, metalness: 0.8, roughness: 0.2 })),
         barrel:    _shared(new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.7 })),
-        // Vintage chrome trim (bumpers, grille, headlight bezels, hubcaps)
-        chrome:    _shared(new THREE.MeshStandardMaterial({ color: 0xe2e5ee, metalness: 1.0, roughness: 0.18 })),
+        // Vintage chrome trim (bumpers, grille, bezels, hubcaps). Metalness is
+        // kept moderate + a light emissive so it reads as bright silver under
+        // the scene lights (there's no environment map to reflect, so a pure
+        // metal would render near-black).
+        chrome:    _shared(new THREE.MeshStandardMaterial({ color: 0xd2d6e0, metalness: 0.55, roughness: 0.3, emissive: 0x3a3d44, emissiveIntensity: 0.5 })),
         // Cream whitewall tyre sidewalls
         whitewall: _shared(new THREE.MeshStandardMaterial({ color: 0xefe8d6, roughness: 0.55 }))
     };
@@ -146,47 +150,15 @@ function _makePaintTexture(colorNum) {
     ctx.fillStyle = hex;
     ctx.fillRect(0, 0, 256, 256);
 
-    // Vertical shading: lit at the top, shadowed at the bottom (curved-panel look).
-    let grad = ctx.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0.0, 'rgba(255,255,255,0.20)');
-    grad.addColorStop(0.4, 'rgba(255,255,255,0.02)');
-    grad.addColorStop(0.7, 'rgba(0,0,0,0.06)');
-    grad.addColorStop(1.0, 'rgba(0,0,0,0.38)');
+    // Clean automotive paint: a gentle top-lit sheen fading to a soft shadow
+    // at the bottom. No dirt/rust — keeps the colour reading crisp and glossy.
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0.0, 'rgba(255,255,255,0.16)');
+    grad.addColorStop(0.35, 'rgba(255,255,255,0.03)');
+    grad.addColorStop(0.75, 'rgba(0,0,0,0.03)');
+    grad.addColorStop(1.0, 'rgba(0,0,0,0.16)');
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 256, 256);
-
-    // Horizontal reflection sheen band.
-    grad = ctx.createLinearGradient(0, 92, 0, 150);
-    grad.addColorStop(0, 'rgba(255,255,255,0)');
-    grad.addColorStop(0.5, 'rgba(255,255,255,0.10)');
-    grad.addColorStop(1, 'rgba(255,255,255,0)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 92, 256, 58);
-
-    // Faint scratches for age.
-    for (let i = 0; i < 40; i++) {
-        ctx.strokeStyle = `rgba(0,0,0,${0.03 + Math.random() * 0.05})`;
-        ctx.lineWidth = 0.5 + Math.random();
-        const x = Math.random() * 256, y = Math.random() * 256, len = 5 + Math.random() * 22;
-        ctx.beginPath();
-        ctx.moveTo(x, y);
-        ctx.lineTo(x + len * (Math.random() - 0.5), y + len * (Math.random() - 0.5));
-        ctx.stroke();
-    }
-
-    // A little rust freckling + grime near the lower edge (patina).
-    for (let i = 0; i < 55; i++) {
-        const y = 180 + Math.random() * 76;
-        ctx.fillStyle = `rgba(${90 + Math.random() * 40 | 0},${45 + Math.random() * 20 | 0},${20 + Math.random() * 15 | 0},${Math.random() * 0.35})`;
-        ctx.beginPath();
-        ctx.arc(Math.random() * 256, y, 1 + Math.random() * 2.5, 0, Math.PI * 2);
-        ctx.fill();
-    }
-    grad = ctx.createLinearGradient(0, 212, 0, 256);
-    grad.addColorStop(0, 'rgba(28,20,12,0)');
-    grad.addColorStop(1, 'rgba(28,20,12,0.42)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 212, 256, 44);
 
     const t = new THREE.CanvasTexture(canvas);
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
@@ -388,7 +360,7 @@ export class Car {
         if (type !== 'tank') {
             const beltY = 0.5 + H * 0.72;
             [-1, 1].forEach(side => {
-                const sx = side * (cfg.bodyW / 2 + 0.015);
+                const sx = side * (cfg.bodyW / 2 + 0.11);
                 // Chrome belt-line trim down the flank
                 const belt = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, L * 0.66), chrome);
                 belt.position.set(sx, beltY, 0);
@@ -410,22 +382,32 @@ export class Car {
         if (type !== 'tank') {
             const cabinMidY = 0.5 + H + CH * 0.55;
 
-            // Windshield (angled)
-            const windshield = new THREE.Mesh(new THREE.PlaneGeometry(cfg.bodyW - 0.18, CH * 0.85), glassMat);
-            windshield.position.set(0, cabinMidY, CO + CL / 2 - 0.3);
-            windshield.rotation.x = -Math.PI / 4;
+            // Windshield — dark glass in a chrome surround, sat proud of the
+            // front cabin slope so it clearly reads as glass (vintage frame).
+            const wsY = 0.5 + H + CH * 0.62;
+            const wsZ = CO + CL / 2 - 0.1;
+            const wsRotX = -0.62;
+            const wsFrame = new THREE.Mesh(new THREE.PlaneGeometry(cfg.bodyW - 0.1, CH * 1.05), chrome);
+            wsFrame.position.set(0, wsY, wsZ);
+            wsFrame.rotation.x = wsRotX;
+            this.chassis.add(wsFrame);
+            const windshield = new THREE.Mesh(new THREE.PlaneGeometry(cfg.bodyW - 0.28, CH * 0.82), glassMat);
+            windshield.position.set(0, wsY + 0.03, wsZ + 0.05);
+            windshield.rotation.x = wsRotX;
             this.chassis.add(windshield);
 
             // Side windows (one per side), split by a slim dark B-pillar
             const sideWinLen = (type === 'pickup' ? CL * 0.55 : CL * 0.82);
             [-1, 1].forEach(side => {
-                const glass = new THREE.Mesh(new THREE.PlaneGeometry(sideWinLen, CH * 0.7), glassMat);
-                glass.position.set(side * (cfg.bodyW / 2 - 0.02), cabinMidY, CO + (type === 'pickup' ? 0.2 : 0));
+                const winZ = CO + (type === 'pickup' ? 0.2 : 0);
+                const glass = new THREE.Mesh(new THREE.PlaneGeometry(sideWinLen, CH * 0.72), glassMat);
+                glass.position.set(side * (cfg.bodyW / 2 + 0.12), cabinMidY, winZ);
                 glass.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
                 this.chassis.add(glass);
 
-                const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.05, CH * 0.75, 0.06), darkMat);
-                pillar.position.set(side * (cfg.bodyW / 2 - 0.01), cabinMidY, CO + (type === 'pickup' ? 0.2 : 0));
+                // Slim body-colour B-pillar splitting the side window in two
+                const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.06, CH * 0.78, 0.07), bodyMat);
+                pillar.position.set(side * (cfg.bodyW / 2 + 0.13), cabinMidY, winZ);
                 this.chassis.add(pillar);
             });
 
