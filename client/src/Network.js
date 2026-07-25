@@ -76,6 +76,26 @@ export class Network {
     _setupListeners() {
         const s = this.socket;
 
+        // ---- Connection lifecycle (surfaced to the HUD) ----
+        s.on('connect', () => {
+            this._emit('status', { state: 'ok', text: 'Connected' });
+        });
+        s.on('disconnect', () => {
+            this._emit('status', { state: 'error', text: 'Connection lost — reconnecting…' });
+        });
+        s.on('connect_error', () => {
+            this._emit('status', { state: 'connecting', text: 'Connecting…' });
+        });
+        // Reconnection attempts live on the underlying Manager (socket.io)
+        if (s.io && s.io.on) {
+            s.io.on('reconnect_attempt', () => {
+                this._emit('status', { state: 'connecting', text: 'Reconnecting…' });
+            });
+            s.io.on('reconnect', () => {
+                this._emit('status', { state: 'ok', text: 'Reconnected' });
+            });
+        }
+
         s.on('currentPlayers', (players) => {
             const mapped = players.map(p => this._mapPlayer(p));
             this._emit('currentPlayers', mapped);

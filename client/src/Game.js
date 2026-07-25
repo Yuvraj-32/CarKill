@@ -80,6 +80,7 @@ export class Game {
         // ---- Networking ----
         this.network = new Network();
         this._setupNetwork();
+        this.hud.showConnectionStatus('connecting', 'Connecting…');
         this.network.connect();
         this.network.joinGame(playerName, vehicleType);
 
@@ -199,7 +200,7 @@ export class Game {
         // 2. Interpolate remote players & apply air physics
         for (const id in this.remotePlayers) {
             const remote = this.remotePlayers[id];
-            remote.interpolate(0.15);
+            remote.interpolateBuffered(100); // render ~100ms in the past
 
             // Remote ramp physics
             const rh = this.world.checkRamp(remote.group.position);
@@ -413,6 +414,11 @@ export class Game {
     _setupNetwork() {
         const net = this.network;
 
+        // Surface connection state to the player (cold-start waits, drops, etc.)
+        net.on('status', (data) => {
+            this.hud.showConnectionStatus(data.state, data.text);
+        });
+
         net.on('currentPlayers', (players) => {
             players.forEach(p => {
                 if (p.id !== net.id) {
@@ -450,12 +456,14 @@ export class Game {
                     return;
                 }
 
-                if (this.remotePlayers[p.id]) {
-                    this.remotePlayers[p.id].updateFromServer(p.x3d, p.z3d, p.angle);
-                    this.remotePlayers[p.id].health = p.health;
-                } else {
-                    this._addRemote(p);
+                const remote = this.remotePlayers[p.id];
+                if (remote) {
+                    remote.pushSnapshot(p.x3d, p.z3d, p.angle);
+                    remote.health = p.health;
                 }
+                // Unknown players are introduced via 'playerJoined'/'currentPlayers'
+                // (which carry the static name/color/vehicle data); the lean
+                // gameState snapshot only updates players we already know.
             });
 
             // Remove stale remotes
@@ -536,7 +544,7 @@ export class Game {
                 const remote = this.remotePlayers[p.id];
                 remote.group.visible = true;
                 remote.health = p.health;
-                remote.updateFromServer(p.x3d, p.z3d, 0);
+                remote.resetTo(p.x3d, p.z3d, 0);
             }
         });
 
@@ -610,7 +618,7 @@ export class Game {
                     const remote = this.remotePlayers[p.id];
                     remote.group.visible = true;
                     remote.health = p.health;
-                    remote.updateFromServer(p.x3d, p.z3d, 0);
+                    remote.resetTo(p.x3d, p.z3d, 0);
                 }
             });
         });
@@ -629,7 +637,7 @@ export class Game {
         remote.id = playerData.id;
         remote.health = playerData.health || remote.maxHealth;
         remote.setNameTag(playerData.name || 'Player');
-        remote.updateFromServer(playerData.x3d, playerData.z3d, playerData.angle || 0);
+        remote.resetTo(playerData.x3d, playerData.z3d, playerData.angle || 0);
 
         this.remotePlayers[playerData.id] = remote;
     }

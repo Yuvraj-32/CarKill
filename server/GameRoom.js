@@ -94,8 +94,32 @@ class GameRoom {
         if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
 
         const MAX = PlayerManager.ARENA_WIDTH;
-        player.x     = Math.max(0, Math.min(MAX, data.x));
-        player.y     = Math.max(0, Math.min(MAX, data.y));
+        const newX = Math.max(0, Math.min(MAX, data.x));
+        const newY = Math.max(0, Math.min(MAX, data.y));
+
+        // --- Anti-cheat: reject physically impossible moves (teleport/speed hack) ---
+        // Allowed distance = top speed × elapsed time, with a generous fudge to
+        // tolerate drift, ramp boosts, knockback, and network jitter/batching.
+        // Only blatant jumps are rejected; the player is kept at their last
+        // valid position so a modified client can't warp across the arena.
+        const now  = Date.now();
+        const last = player._lastMoveTs || 0;
+        if (last) {
+            const dt      = Math.min(Math.max((now - last) / 1000, 0.02), 0.5);
+            const topSpd  = PlayerManager.getTopSpeed(player.vehicleType);
+            const allowed = topSpd * 3 * dt + 80; // fudge factor + base tolerance
+            const dx = newX - player.x;
+            const dy = newY - player.y;
+            if ((dx * dx + dy * dy) > allowed * allowed) {
+                player._lastMoveTs = now; // count the packet, but ignore the jump
+                player.angle = Number.isFinite(data.angle) ? data.angle : player.angle;
+                return;
+            }
+        }
+        player._lastMoveTs = now;
+
+        player.x     = newX;
+        player.y     = newY;
         player.angle = Number.isFinite(data.angle) ? data.angle : player.angle;
         player.speed = Number.isFinite(data.speed) ? data.speed : 0;
     }
@@ -284,6 +308,7 @@ class GameRoom {
             player.y      = spawn.y;
             player.speed  = 0;
             player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
+            player._lastMoveTs = 0; // reset movement baseline after teleport
         });
     }
 
@@ -325,6 +350,7 @@ class GameRoom {
         player.y      = spawn.y;
         player.speed  = 0;
         player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
+        player._lastMoveTs = 0; // reset movement baseline after teleport
     }
 
     /**
@@ -357,6 +383,7 @@ class GameRoom {
         player.y = spawn.y;
         player.speed = 0;
         player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
+        player._lastMoveTs = 0; // reset movement baseline after teleport
 
         return player;
     }
@@ -401,6 +428,28 @@ class GameRoom {
                 color:       player.color,
                 kills:       player.kills,
                 coins:       player.coins
+            });
+        });
+        return state;
+    }
+
+    /**
+     * getStateSnapshot — Lean per-tick snapshot for the 20 Hz broadcast.
+     *
+     * Only the fields that change frame-to-frame, with positions/angle rounded
+     * to cut bandwidth. Static data (name, color, vehicleType, maxHealth) is
+     * delivered once via playerJoined/currentPlayers, so it isn't resent 20×/s.
+     */
+    getStateSnapshot() {
+        const state = [];
+        this.players.forEach((player) => {
+            state.push({
+                id:     player.id,
+                x:      Math.round(player.x),
+                y:      Math.round(player.y),
+                angle:  Math.round(player.angle * 100) / 100,
+                health: Math.round(player.health),
+                coins:  player.coins
             });
         });
         return state;

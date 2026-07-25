@@ -27,13 +27,17 @@ export class HUD {
             winnerBanner:    document.getElementById('winner-banner'),
             winnerName:      document.getElementById('winner-name'),
             winnerKills:     document.getElementById('winner-kills'),
-            themeLabel:      document.getElementById('theme-label')
+            themeLabel:      document.getElementById('theme-label'),
+            connectionStatus: document.getElementById('connection-status'),
+            csText:          document.getElementById('cs-text')
         };
 
         this.localPlayerId = null;
         this.killMessages = [];
         this.selectedShopVehicle = 'car';
         this.onRespawnCallback = null;
+        this._lastCoins = 0;
+        this._csTimer = null;
         this._setupShop();
     }
 
@@ -78,6 +82,9 @@ export class HUD {
         } else {
             this.els.healthFill.style.background = 'linear-gradient(90deg, #e74c3c, #c0392b)';
         }
+
+        // Pulse when critically low (but not dead)
+        this.els.healthFill.classList.toggle('critical', ratio <= 0.3 && current > 0);
     }
 
     setVehicleLabel(type) {
@@ -91,6 +98,8 @@ export class HUD {
     updateSpeed(speed) {
         const kmh = Math.abs(Math.round(speed * 3.6));
         this.els.speedValue.textContent = kmh;
+        // Hot needle near top speed
+        this.els.speedValue.classList.toggle('boost', kmh > 180);
     }
 
     // ---- Match Timer ----
@@ -130,8 +139,38 @@ export class HUD {
     // ---- Coins ----
 
     updateCoins(count) {
-        if (this.els.coinCounter) {
-            this.els.coinCounter.textContent = count;
+        if (!this.els.coinCounter) return;
+        this.els.coinCounter.textContent = count;
+        // Bump the counter whenever coins increase
+        if (count > this._lastCoins) {
+            const el = this.els.coinCounter;
+            el.classList.remove('bump');
+            void el.offsetWidth; // force reflow so the animation retriggers
+            el.classList.add('bump');
+        }
+        this._lastCoins = count;
+    }
+
+    // ---- Connection status toast ----
+
+    /**
+     * showConnectionStatus — Surface socket connectivity to the player.
+     * @param {'connecting'|'ok'|'error'} state
+     * @param {string} text
+     */
+    showConnectionStatus(state, text) {
+        const el = this.els.connectionStatus;
+        if (!el) return;
+        el.classList.remove('ok', 'error');
+        if (state === 'ok')    el.classList.add('ok');
+        if (state === 'error') el.classList.add('error');
+        if (this.els.csText) this.els.csText.textContent = text;
+        el.classList.add('visible');
+
+        clearTimeout(this._csTimer);
+        if (state === 'ok') {
+            // Auto-dismiss the "connected" confirmation shortly after.
+            this._csTimer = setTimeout(() => el.classList.remove('visible'), 1400);
         }
     }
 

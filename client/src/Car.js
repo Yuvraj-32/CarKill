@@ -50,6 +50,165 @@ export function getColor(index) {
     return COLOR_PALETTE[index % COLOR_PALETTE.length];
 }
 
+// ============================================================================
+// Shared GPU resources — created once and reused by every vehicle.
+// Generating the rust canvas texture is expensive (~2,500 draws) and used to
+// run twice per car on every spawn; caching it (and sharing the constant
+// materials) removes almost all per-spawn cost and cuts GPU state churn.
+// ============================================================================
+
+const _rustTexCache = new Map(); // base color (hex string/number) -> CanvasTexture
+
+function _makeRustTexture(baseColorHex) {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+
+    ctx.fillStyle = baseColorHex;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Rust spots
+    for (let i = 0; i < 2500; i++) {
+        const x = Math.random() * 256;
+        const y = Math.random() * 256;
+        const size = Math.random() * 12 + 2;
+        const r = 80 + Math.random() * 60;
+        const g = 30 + Math.random() * 30;
+        const b = 10 + Math.random() * 20;
+        const a = Math.random() * 0.8;
+        ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a})`;
+        ctx.beginPath();
+        ctx.arc(x, y, size, 0, Math.PI * 2);
+        ctx.fill();
+    }
+
+    // Dirt smudges
+    for (let i = 0; i < 30; i++) {
+        const x = Math.random() * 256;
+        const y = Math.random() * 256;
+        const w = Math.random() * 100 + 50;
+        const h = Math.random() * 100 + 50;
+        const grad = ctx.createRadialGradient(x, y, 0, x, y, w / 2);
+        grad.addColorStop(0, `rgba(20, 15, 10, 0.6)`);
+        grad.addColorStop(1, `rgba(20, 15, 10, 0)`);
+        ctx.fillStyle = grad;
+        ctx.fillRect(x - w / 2, y - h / 2, w, h);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.RepeatWrapping;
+    return texture;
+}
+
+function _getRustTexture(baseColorHex) {
+    let t = _rustTexCache.get(baseColorHex);
+    if (!t) { t = _makeRustTexture(baseColorHex); _rustTexCache.set(baseColorHex, t); }
+    return t;
+}
+
+// Mark a material as shared so Car.destroy() never disposes it (doing so would
+// break every other car using it).
+function _shared(mat) { mat.userData.shared = true; return mat; }
+
+// Constant, color-independent materials — one instance for the whole game.
+let _sharedMats = null;
+function _getSharedMaterials() {
+    if (_sharedMats) return _sharedMats;
+    _sharedMats = {
+        dark:      _shared(new THREE.MeshStandardMaterial({ map: _getRustTexture('#333333'), metalness: 0.6, roughness: 0.9 })),
+        glass:     _shared(new THREE.MeshStandardMaterial({ color: 0x88ccff, transparent: true, opacity: 0.45, metalness: 0.9, roughness: 0.1 })),
+        wheel:     _shared(new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.95 })),
+        headlight: _shared(new THREE.MeshStandardMaterial({ color: 0xffffcc, emissive: 0xffffaa, emissiveIntensity: 0.9 })),
+        taillight: _shared(new THREE.MeshStandardMaterial({ color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.6 })),
+        exhaust:   _shared(new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.8 })),
+        plow:      _shared(new THREE.MeshStandardMaterial({ color: 0x444444, metalness: 0.8, roughness: 0.2 })),
+        barrel:    _shared(new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.7 })),
+        // Vintage chrome trim (bumpers, grille, headlight bezels, hubcaps)
+        chrome:    _shared(new THREE.MeshStandardMaterial({ color: 0xe2e5ee, metalness: 1.0, roughness: 0.18 })),
+        // Cream whitewall tyre sidewalls
+        whitewall: _shared(new THREE.MeshStandardMaterial({ color: 0xefe8d6, roughness: 0.55 }))
+    };
+    return _sharedMats;
+}
+
+// ---- Painted-body texture: shows the vehicle's actual colour with a soft
+//      metallic sheen and light weathering (vintage patina, not heavy rust). ----
+const _paintTexCache = new Map();
+function _makePaintTexture(colorNum) {
+    const hex = '#' + ((colorNum >>> 0) & 0xffffff).toString(16).padStart(6, '0');
+    const canvas = document.createElement('canvas');
+    canvas.width = 256; canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+
+    // Base coat — the real car colour.
+    ctx.fillStyle = hex;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Vertical shading: lit at the top, shadowed at the bottom (curved-panel look).
+    let grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0.0, 'rgba(255,255,255,0.20)');
+    grad.addColorStop(0.4, 'rgba(255,255,255,0.02)');
+    grad.addColorStop(0.7, 'rgba(0,0,0,0.06)');
+    grad.addColorStop(1.0, 'rgba(0,0,0,0.38)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Horizontal reflection sheen band.
+    grad = ctx.createLinearGradient(0, 92, 0, 150);
+    grad.addColorStop(0, 'rgba(255,255,255,0)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.10)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 92, 256, 58);
+
+    // Faint scratches for age.
+    for (let i = 0; i < 40; i++) {
+        ctx.strokeStyle = `rgba(0,0,0,${0.03 + Math.random() * 0.05})`;
+        ctx.lineWidth = 0.5 + Math.random();
+        const x = Math.random() * 256, y = Math.random() * 256, len = 5 + Math.random() * 22;
+        ctx.beginPath();
+        ctx.moveTo(x, y);
+        ctx.lineTo(x + len * (Math.random() - 0.5), y + len * (Math.random() - 0.5));
+        ctx.stroke();
+    }
+
+    // A little rust freckling + grime near the lower edge (patina).
+    for (let i = 0; i < 55; i++) {
+        const y = 180 + Math.random() * 76;
+        ctx.fillStyle = `rgba(${90 + Math.random() * 40 | 0},${45 + Math.random() * 20 | 0},${20 + Math.random() * 15 | 0},${Math.random() * 0.35})`;
+        ctx.beginPath();
+        ctx.arc(Math.random() * 256, y, 1 + Math.random() * 2.5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+    grad = ctx.createLinearGradient(0, 212, 0, 256);
+    grad.addColorStop(0, 'rgba(28,20,12,0)');
+    grad.addColorStop(1, 'rgba(28,20,12,0.42)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 212, 256, 44);
+
+    const t = new THREE.CanvasTexture(canvas);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    return t;
+}
+function _getPaintTexture(colorNum) {
+    let t = _paintTexCache.get(colorNum);
+    if (!t) { t = _makePaintTexture(colorNum); _paintTexCache.set(colorNum, t); }
+    return t;
+}
+
+// Body material per colour (glossy paint sharing that colour's cached texture).
+const _bodyMatCache = new Map();
+function _getBodyMaterial(colorHex) {
+    let m = _bodyMatCache.get(colorHex);
+    if (!m) {
+        m = _shared(new THREE.MeshStandardMaterial({ map: _getPaintTexture(colorHex), metalness: 0.45, roughness: 0.5 }));
+        _bodyMatCache.set(colorHex, m);
+    }
+    return m;
+}
+
 
 export class Car {
     /**
@@ -85,6 +244,11 @@ export class Car {
         this.targetZ = z;
         this.targetAngle = 0;
 
+        // Snapshot buffer for time-based interpolation (remote players).
+        // Each entry: { t, x, z, angle }. We render ~100ms in the past so
+        // uneven packet arrival doesn't cause visible stutter/teleporting.
+        this.buffer = [];
+
         // Build 3D model
         const color = getColor(colorIndex);
         this.group = this._buildModel(type, color, cfg);
@@ -110,120 +274,62 @@ export class Car {
     // 3D Model Builder
     // ========================================================================
 
-    _createRustTexture(baseColorHex) {
-        const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
-        const ctx = canvas.getContext('2d');
-
-        // Base color
-        ctx.fillStyle = baseColorHex;
-        ctx.fillRect(0, 0, 256, 256);
-
-        // Rust spots
-        for (let i = 0; i < 2500; i++) {
-            const x = Math.random() * 256;
-            const y = Math.random() * 256;
-            const size = Math.random() * 12 + 2;
-            
-            const r = 80 + Math.random() * 60;
-            const g = 30 + Math.random() * 30;
-            const b = 10 + Math.random() * 20;
-            const a = Math.random() * 0.8;
-
-            ctx.fillStyle = `rgba(${r}, ${g}, ${b}, ${a})`;
-            ctx.beginPath();
-            ctx.arc(x, y, size, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // Dirt smudges
-        for (let i = 0; i < 30; i++) {
-            const x = Math.random() * 256;
-            const y = Math.random() * 256;
-            const w = Math.random() * 100 + 50;
-            const h = Math.random() * 100 + 50;
-            
-            const grad = ctx.createRadialGradient(x, y, 0, x, y, w/2);
-            grad.addColorStop(0, `rgba(20, 15, 10, 0.6)`);
-            grad.addColorStop(1, `rgba(20, 15, 10, 0)`);
-            
-            ctx.fillStyle = grad;
-            ctx.fillRect(x - w/2, y - h/2, w, h);
-        }
-
-        const texture = new THREE.CanvasTexture(canvas);
-        texture.wrapS = THREE.RepeatWrapping;
-        texture.wrapT = THREE.RepeatWrapping;
-        return texture;
-    }
-
     _buildModel(type, color, cfg) {
         const group = new THREE.Group();
         this.chassis = new THREE.Group();
         group.add(this.chassis);
 
-        const rustTex = this._createRustTexture(color);
-        const darkRustTex = this._createRustTexture('#333333');
-
-        const bodyMat = new THREE.MeshStandardMaterial({
-            map: rustTex, metalness: 0.7, roughness: 0.9
-        });
-        const darkMat = new THREE.MeshStandardMaterial({
-            map: darkRustTex, metalness: 0.6, roughness: 0.9
-        });
-        const glassMat = new THREE.MeshStandardMaterial({
-            color: 0x88ccff, transparent: true, opacity: 0.45,
-            metalness: 0.9, roughness: 0.1
-        });
-        const wheelMat = new THREE.MeshStandardMaterial({
-            color: 0x1a1a1a, roughness: 0.95
-        });
-        const headlightMat = new THREE.MeshStandardMaterial({
-            color: 0xffffcc, emissive: 0xffffaa, emissiveIntensity: 0.9
-        });
-        const taillightMat = new THREE.MeshStandardMaterial({
-            color: 0xff0000, emissive: 0xff0000, emissiveIntensity: 0.6
-        });
+        // Shared/cached materials (see module-level helpers above).
+        const shared       = _getSharedMaterials();
+        const bodyMat      = _getBodyMaterial(color);
+        const darkMat      = shared.dark;
+        const glassMat     = shared.glass;
+        const wheelMat     = shared.wheel;
+        const headlightMat = shared.headlight;
+        const taillightMat = shared.taillight;
 
         // ============================================================
-        // 1. Aerodynamic Extruded Body Shapes
+        // 1. Vintage Body Silhouette (rounded fenders, domed roof)
         // ============================================================
-        const extrudeSettings = { depth: cfg.bodyW, bevelEnabled: true, bevelSegments: 2, steps: 1, bevelSize: 0.05, bevelThickness: 0.05 };
+        // Rounder bevel than the old modern wedge for a soft, classic edge.
+        const extrudeSettings = { depth: cfg.bodyW, bevelEnabled: true, bevelSegments: 3, steps: 1, bevelSize: 0.09, bevelThickness: 0.09 };
         const bodyShape = new THREE.Shape();
-        
+        const L = cfg.bodyL, H = cfg.bodyH, CH = cfg.cabinH, CL = cfg.cabinL, CO = cfg.cabinOffZ;
+
         if (type === 'tank') {
-            // Sloped armor profile
-            bodyShape.moveTo(-cfg.bodyL/2, 0);
-            bodyShape.lineTo(cfg.bodyL/2 - 0.5, 0);
-            bodyShape.lineTo(cfg.bodyL/2, cfg.bodyH * 0.5);
-            bodyShape.lineTo(cfg.bodyL/2 - 0.4, cfg.bodyH);
-            bodyShape.lineTo(-cfg.bodyL/2 + 0.4, cfg.bodyH);
-            bodyShape.lineTo(-cfg.bodyL/2, 0);
+            // Riveted armour box with a slightly domed top — old-school tank.
+            bodyShape.moveTo(-L/2, 0);
+            bodyShape.lineTo(L/2 - 0.5, 0);
+            bodyShape.lineTo(L/2, H * 0.55);
+            bodyShape.quadraticCurveTo(L/2, H, L/2 - 0.5, H);
+            bodyShape.lineTo(-L/2 + 0.5, H);
+            bodyShape.quadraticCurveTo(-L/2, H, -L/2, H * 0.55);
+            bodyShape.lineTo(-L/2, 0);
         } else if (type === 'van') {
-            // Boxy but slightly angled front
-            bodyShape.moveTo(-cfg.bodyL/2, 0);
-            bodyShape.lineTo(cfg.bodyL/2, 0);
-            bodyShape.lineTo(cfg.bodyL/2, cfg.bodyH * 0.7);
-            bodyShape.lineTo(cfg.bodyL/2 - 0.4, cfg.bodyH + cfg.cabinH);
-            bodyShape.lineTo(-cfg.bodyL/2, cfg.bodyH + cfg.cabinH);
-            bodyShape.lineTo(-cfg.bodyL/2, 0);
+            // Classic panel van / omnibus: rounded snub nose, tall roof.
+            bodyShape.moveTo(-L/2, 0);
+            bodyShape.lineTo(L/2 - 0.3, 0);
+            bodyShape.quadraticCurveTo(L/2, 0, L/2, H * 0.5);          // rounded lower nose
+            bodyShape.quadraticCurveTo(L/2, H + CH, L/2 - 0.7, H + CH); // domed windshield/roof front
+            bodyShape.lineTo(-L/2 + 0.3, H + CH);                       // long flat roof
+            bodyShape.quadraticCurveTo(-L/2, H + CH, -L/2, H + CH - 0.5);
+            bodyShape.lineTo(-L/2, 0);
         } else {
-            // Car / Pickup (Slanted hood and windshield)
-            bodyShape.moveTo(-cfg.bodyL/2, 0);
-            bodyShape.lineTo(cfg.bodyL/2 - 0.2, 0); // front bottom
-            bodyShape.lineTo(cfg.bodyL/2, cfg.bodyH * 0.5); // front bumper slant
-            bodyShape.lineTo(cfg.bodyL/2 - 0.8, cfg.bodyH); // hood slope
-            bodyShape.lineTo(cfg.cabinOffZ + cfg.cabinL/2, cfg.bodyH); // hood to windshield
-            bodyShape.lineTo(cfg.cabinOffZ + cfg.cabinL/2 - 0.6, cfg.bodyH + cfg.cabinH); // windshield
-            bodyShape.lineTo(cfg.cabinOffZ - cfg.cabinL/2, cfg.bodyH + cfg.cabinH); // roof
+            // Classic car / pickup: rounded nose, long domed hood, upright
+            // windshield, domed roof, rounded boat-tail rear.
+            bodyShape.moveTo(-L/2, 0);
+            bodyShape.lineTo(L/2 - 0.35, 0);                       // front bottom
+            bodyShape.quadraticCurveTo(L/2 + 0.05, H * 0.45, L/2 - 0.15, H * 0.9); // rounded grille nose
+            bodyShape.quadraticCurveTo(CO + CL/2 + 0.7, H * 1.05, CO + CL/2, H);   // long domed hood
+            bodyShape.lineTo(CO + CL/2 - 0.35, H + CH * 1.15);     // upright windshield
+            bodyShape.quadraticCurveTo(CO, H + CH * 1.35, CO - CL/2 + 0.25, H + CH * 1.05); // domed roof
             if (type === 'pickup') {
-                bodyShape.lineTo(cfg.cabinOffZ - cfg.cabinL/2, cfg.bodyH); // rear window straight down
+                bodyShape.lineTo(CO - CL/2 + 0.1, H * 0.7);        // rear cab wall
+                bodyShape.lineTo(-L/2, H * 0.62);                  // flat bed
             } else {
-                bodyShape.lineTo(-cfg.bodyL/2 + 0.2, cfg.bodyH); // rear slope down
+                bodyShape.quadraticCurveTo(-L/2 + 0.5, H * 1.0, -L/2 + 0.25, H * 0.85); // rounded rear window
             }
-            bodyShape.lineTo(-cfg.bodyL/2, cfg.bodyH * 0.8); // trunk
-            bodyShape.lineTo(-cfg.bodyL/2, 0);
+            bodyShape.quadraticCurveTo(-L/2 - 0.05, H * 0.5, -L/2, 0); // rounded trunk to bottom
         }
 
         const bodyGeo = new THREE.ExtrudeGeometry(bodyShape, extrudeSettings);
@@ -234,18 +340,102 @@ export class Car {
         // Rotate so it lies along Z axis properly. Extrusion puts 'x' and 'y' of shape into X and Y of mesh. Depth is Z.
         // Wait, Shape X maps to 3D X, Shape Y maps to 3D Y, Extrude depth is along Z.
         // If we want bodyL to be Z-axis, we must rotate the mesh!
-        body.rotation.y = -Math.PI / 2; 
+        body.rotation.y = -Math.PI / 2;
         body.position.y = 0.5; // ground clearance
         body.castShadow = true;
         this.chassis.add(body);
 
-        // Windows (Glass panels glued to the sides/front)
+        const chrome = shared.chrome;
+        const frontZ = L / 2;
+        const rearZ  = -L / 2;
+
+        // ---- Vintage vertical grille (chrome surround + dark bars) ----
         if (type !== 'tank') {
-            const windshieldGeo = new THREE.PlaneGeometry(cfg.bodyW - 0.1, 0.8);
-            const windshield = new THREE.Mesh(windshieldGeo, glassMat);
-            windshield.position.set(0, 0.5 + cfg.bodyH + cfg.cabinH / 2, cfg.cabinOffZ + cfg.cabinL/2 - 0.3);
+            const grilleH = H * 0.6, grilleW = cfg.bodyW * 0.5;
+            const surround = new THREE.Mesh(
+                new THREE.BoxGeometry(grilleW + 0.14, grilleH + 0.14, 0.1), chrome);
+            surround.position.set(0, 0.5 + H * 0.5, frontZ + 0.02);
+            this.chassis.add(surround);
+            // vertical chrome bars
+            const barCount = 5;
+            for (let b = 0; b < barCount; b++) {
+                const bar = new THREE.Mesh(
+                    new THREE.BoxGeometry(0.05, grilleH, 0.06), chrome);
+                bar.position.set((-0.5 + b / (barCount - 1)) * grilleW, 0.5 + H * 0.5, frontZ + 0.08);
+                this.chassis.add(bar);
+            }
+        }
+
+        // ---- Chrome bumpers (front & rear) ----
+        [frontZ + 0.18, rearZ - 0.18].forEach(bz => {
+            const bumper = new THREE.Mesh(
+                new THREE.CylinderGeometry(0.09, 0.09, cfg.bodyW + 0.5, 10), chrome);
+            bumper.rotation.z = Math.PI / 2;
+            bumper.position.set(0, 0.5 + H * 0.18, bz);
+            bumper.castShadow = false;
+            this.chassis.add(bumper);
+        });
+
+        // ---- Running boards along each side ----
+        [-1, 1].forEach(side => {
+            const board = new THREE.Mesh(
+                new THREE.BoxGeometry(0.22, 0.06, L * 0.5), darkMat);
+            board.position.set(side * (cfg.bodyW / 2 + 0.06), 0.5 + 0.02, 0);
+            this.chassis.add(board);
+        });
+
+        // ---- Doors + chrome side trim (non-tank) ----
+        if (type !== 'tank') {
+            const beltY = 0.5 + H * 0.72;
+            [-1, 1].forEach(side => {
+                const sx = side * (cfg.bodyW / 2 + 0.015);
+                // Chrome belt-line trim down the flank
+                const belt = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.07, L * 0.66), chrome);
+                belt.position.set(sx, beltY, 0);
+                this.chassis.add(belt);
+                // Door seams (recessed dark lines at the door edges)
+                [CO + CL * 0.42, CO - CL * 0.5].forEach(sz => {
+                    const seam = new THREE.Mesh(new THREE.BoxGeometry(0.045, H * 0.72, 0.035), darkMat);
+                    seam.position.set(sx, 0.5 + H * 0.42, sz);
+                    this.chassis.add(seam);
+                });
+                // Chrome door handle
+                const handle = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.05, 0.24), chrome);
+                handle.position.set(sx, beltY - 0.14, CO - CL * 0.02);
+                this.chassis.add(handle);
+            });
+        }
+
+        // Windows — a proper glasshouse: windshield, side windows, rear window
+        if (type !== 'tank') {
+            const cabinMidY = 0.5 + H + CH * 0.55;
+
+            // Windshield (angled)
+            const windshield = new THREE.Mesh(new THREE.PlaneGeometry(cfg.bodyW - 0.18, CH * 0.85), glassMat);
+            windshield.position.set(0, cabinMidY, CO + CL / 2 - 0.3);
             windshield.rotation.x = -Math.PI / 4;
             this.chassis.add(windshield);
+
+            // Side windows (one per side), split by a slim dark B-pillar
+            const sideWinLen = (type === 'pickup' ? CL * 0.55 : CL * 0.82);
+            [-1, 1].forEach(side => {
+                const glass = new THREE.Mesh(new THREE.PlaneGeometry(sideWinLen, CH * 0.7), glassMat);
+                glass.position.set(side * (cfg.bodyW / 2 - 0.02), cabinMidY, CO + (type === 'pickup' ? 0.2 : 0));
+                glass.rotation.y = side > 0 ? -Math.PI / 2 : Math.PI / 2;
+                this.chassis.add(glass);
+
+                const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.05, CH * 0.75, 0.06), darkMat);
+                pillar.position.set(side * (cfg.bodyW / 2 - 0.01), cabinMidY, CO + (type === 'pickup' ? 0.2 : 0));
+                this.chassis.add(pillar);
+            });
+
+            // Rear window (sedans/vans only — pickups have a cab back panel)
+            if (type !== 'pickup') {
+                const rearWin = new THREE.Mesh(new THREE.PlaneGeometry(cfg.bodyW - 0.22, CH * 0.7), glassMat);
+                rearWin.position.set(0, cabinMidY, CO - CL / 2 + 0.28);
+                rearWin.rotation.x = Math.PI / 4;
+                this.chassis.add(rearWin);
+            }
         }
 
         // Turret for tank
@@ -257,7 +447,7 @@ export class Car {
             this.chassis.add(turret);
 
             const barrelGeo = new THREE.CylinderGeometry(0.12, 0.12, 2.5, 8);
-            const barrel = new THREE.Mesh(barrelGeo, new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.7 }));
+            const barrel = new THREE.Mesh(barrelGeo, shared.barrel);
             barrel.rotation.x = Math.PI / 2;
             barrel.position.set(0, 0.5 + cfg.bodyH + 0.25, 1.6);
             barrel.castShadow = false;
@@ -267,10 +457,11 @@ export class Car {
         // ============================================================
         // 2. Wheel Suspensions and Steering Pivots
         // ============================================================
-        const wheelR = type === 'tank' ? 0.5 : 0.45;
-        const wheelW = type === 'tank' ? 0.4 : 0.3;
-        const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 12);
-        
+        // Tall, narrow vintage tyres
+        const wheelR = type === 'tank' ? 0.55 : 0.52;
+        const wheelW = type === 'tank' ? 0.42 : 0.30;
+        const wheelGeo = new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 16);
+
         const wheelOffX = cfg.bodyW / 2 + wheelW / 2 + 0.05;
         const wheelZ1 = cfg.bodyL * 0.35;
         const wheelZ2 = -cfg.bodyL * 0.35;
@@ -284,11 +475,16 @@ export class Car {
             this.chassis.add(axle); // axles stay with chassis
         });
 
+        // Shared per-wheel trim geometries (whitewall ring + chrome hubcap + fender)
+        const whitewallGeo = new THREE.TorusGeometry(wheelR * 0.66, 0.06, 8, 20);
+        const hubcapGeo     = new THREE.SphereGeometry(wheelR * 0.34, 12, 8);
+        const fenderGeo     = new THREE.TorusGeometry(wheelR + 0.16, 0.15, 8, 14, Math.PI);
+
         // Wheel meshes
         this.wheels = [];
         this.frontWheels = [];
         this.rearWheels = [];
-        const rimGeo = new THREE.CylinderGeometry(wheelR * 0.5, wheelR * 0.5, wheelW + 0.04, 6);
+        const spokeMat = type === 'tank' ? darkMat : chrome;
 
         [
             [-wheelOffX, wheelR, wheelZ1, true],
@@ -298,18 +494,36 @@ export class Car {
         ].forEach(([wx, wy, wz, isFront]) => {
             const pivot = new THREE.Group();
             pivot.position.set(wx, wy, wz);
-            
+            const outer = wx < 0 ? -1 : 1;
+
             const wheel = new THREE.Mesh(wheelGeo, wheelMat);
             wheel.rotation.z = Math.PI / 2;
             wheel.castShadow = true;
-            
-            const rim = new THREE.Mesh(rimGeo, darkMat);
-            rim.rotation.z = Math.PI / 2; 
-            wheel.add(rim);
-            
             pivot.add(wheel);
+
+            // Cream whitewall on the outer sidewall
+            if (type !== 'tank') {
+                const ww = new THREE.Mesh(whitewallGeo, shared.whitewall);
+                ww.rotation.y = Math.PI / 2;
+                ww.position.x = outer * (wheelW / 2 + 0.01);
+                pivot.add(ww);
+            }
+
+            // Chrome hubcap dome
+            const hub = new THREE.Mesh(hubcapGeo, spokeMat);
+            hub.scale.x = 0.5;
+            hub.position.x = outer * (wheelW / 2 + 0.03);
+            pivot.add(hub);
+
             group.add(pivot); // Pivots stay in root group so they don't lean with chassis
-            
+
+            // Rounded fender arch over the wheel (body colour, part of the shell)
+            const fender = new THREE.Mesh(fenderGeo, bodyMat);
+            fender.rotation.y = Math.PI / 2;
+            fender.position.set(wx, wheelR, wz);
+            fender.castShadow = true;
+            this.chassis.add(fender);
+
             this.wheels.push(wheel);
             if (isFront) {
                 this.frontWheels.push(pivot);
@@ -321,17 +535,22 @@ export class Car {
         // ============================================================
         // 3. Advanced Lighting (Headlights & Underglow)
         // ============================================================
-        const hlGeo = new THREE.SphereGeometry(0.1, 6, 6);
-        const frontZ = cfg.bodyL / 2;
-        [-cfg.bodyW * 0.35, cfg.bodyW * 0.35].forEach(hx => {
+        // Big round vintage headlamps with chrome bezels, mounted on the fenders
+        const hlGeo    = new THREE.SphereGeometry(0.2, 12, 10);
+        const bezelGeo = new THREE.TorusGeometry(0.22, 0.055, 8, 16);
+        [-cfg.bodyW * 0.5, cfg.bodyW * 0.5].forEach(hx => {
             const hl = new THREE.Mesh(hlGeo, headlightMat);
-            hl.position.set(hx, 0.5 + cfg.bodyH * 0.5, frontZ);
+            hl.position.set(hx, 0.5 + H * 0.62, frontZ - 0.05);
             this.chassis.add(hl);
 
-            // True SpotLight
-            const spot = new THREE.SpotLight(0xffffdd, 2.0, 50, Math.PI / 5, 0.5, 1);
+            const bezel = new THREE.Mesh(bezelGeo, chrome);
+            bezel.position.set(hx, 0.5 + H * 0.62, frontZ);
+            this.chassis.add(bezel);
+
+            // True SpotLight — warm vintage glow
+            const spot = new THREE.SpotLight(0xffeecc, 2.0, 50, Math.PI / 5, 0.5, 1);
             spot.position.copy(hl.position);
-            
+
             const target = new THREE.Object3D();
             target.position.set(hx, 0.5, frontZ + 20);
             this.chassis.add(target);
@@ -344,45 +563,38 @@ export class Car {
             this.chassis.add(spot);
         });
 
-        // Taillights
-        const tlGeo = new THREE.BoxGeometry(0.25, 0.12, 0.06);
-        const rearZ = -cfg.bodyL / 2;
-        [-cfg.bodyW * 0.35, cfg.bodyW * 0.35].forEach(tx => {
+        // Round taillights
+        const tlGeo = new THREE.SphereGeometry(0.1, 8, 8);
+        [-cfg.bodyW * 0.38, cfg.bodyW * 0.38].forEach(tx => {
             const tl = new THREE.Mesh(tlGeo, taillightMat);
-            tl.position.set(tx, 0.5 + cfg.bodyH * 0.4, rearZ);
+            tl.position.set(tx, 0.5 + H * 0.45, rearZ);
             this.chassis.add(tl);
         });
 
-        // Neon Underglow
-        const underglow = new THREE.PointLight(color, 2.0, 8);
+        // Subtle warm underglow (keeps the car readable at distance; no neon)
+        const underglow = new THREE.PointLight(color, 1.0, 7);
         underglow.position.set(0, 0.3, 0);
         this.chassis.add(underglow);
-        
-        const glowGeo = new THREE.PlaneGeometry(cfg.bodyW * 0.8, cfg.bodyL * 0.7);
-        const glowMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.15, side: THREE.DoubleSide });
-        const glowPlane = new THREE.Mesh(glowGeo, glowMat);
-        glowPlane.rotation.x = -Math.PI / 2;
-        glowPlane.position.set(0, 0.05, 0);
-        this.chassis.add(glowPlane);
 
         // ============================================================
         // 4. Attachments & Exhaust
         // ============================================================
         this.exhaustPipes = [];
-        const exhaustMat = new THREE.MeshStandardMaterial({ color: 0x333333, metalness: 0.8 });
         const exCount = type === 'tank' ? 1 : 2;
-        const exPositions = exCount === 1 ? [0] : [-cfg.bodyW * 0.4, cfg.bodyW * 0.4];
+        const exPositions = exCount === 1 ? [0] : [-cfg.bodyW * 0.32, cfg.bodyW * 0.32];
         exPositions.forEach(ex => {
-            const pipeGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.8, 8);
-            const pipe = new THREE.Mesh(pipeGeo, exhaustMat);
-            pipe.position.set(ex, 0.5 + cfg.bodyH + 0.3, frontZ - 0.6);
+            // Low horizontal chrome tailpipes poking out the back — classic.
+            const pipeGeo = new THREE.CylinderGeometry(0.07, 0.08, 0.7, 8);
+            const pipe = new THREE.Mesh(pipeGeo, chrome);
+            pipe.rotation.x = Math.PI / 2;
+            pipe.position.set(ex, 0.5 + 0.1, rearZ - 0.3);
             pipe.castShadow = false;
             this.chassis.add(pipe);
             this.exhaustPipes.push(pipe);
         });
 
-        // Cow Catcher / Plow
-        const plowMat = new THREE.MeshStandardMaterial({ color: 0x444444, metalness: 0.8, roughness: 0.2 });
+        // Chrome bull-bar / ram
+        const plowMat = shared.chrome;
         const plowGeo = new THREE.CylinderGeometry(0.8, 0.8, cfg.bodyW + 0.4, 3);
         const plow = new THREE.Mesh(plowGeo, plowMat);
         plow.rotation.z = Math.PI / 2;
@@ -424,7 +636,7 @@ export class Car {
         ctx.fillRect(8, 8, 240, 48);
 
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 28px Inter, sans-serif';
+        ctx.font = 'bold 28px system-ui, "Segoe UI", Roboto, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
         ctx.fillText(name, 128, 32);
@@ -535,30 +747,88 @@ export class Car {
     // Interpolation (remote cars)
     // ========================================================================
 
-    updateFromServer(x, z, angle, speed, steer) {
-        this.targetX = x;
-        this.targetZ = z;
-        this.targetAngle = angle;
-        this.targetSpeed = speed || 0;
-        this.targetSteer = steer || 0;
+    /** pushSnapshot — Record a server position update into the interp buffer. */
+    pushSnapshot(x, z, angle) {
+        const now = performance.now();
+        this.buffer.push({ t: now, x, z, angle });
+        // Prune anything older than 1s — we never interpolate that far back.
+        const cutoff = now - 1000;
+        while (this.buffer.length > 2 && this.buffer[0].t < cutoff) {
+            this.buffer.shift();
+        }
+        // Keep compat fields for any legacy readers.
+        this.targetX = x; this.targetZ = z; this.targetAngle = angle;
     }
 
-    interpolate(factor) {
-        const f = Math.min(factor, 1);
-        this.group.position.x += (this.targetX - this.group.position.x) * f;
-        this.group.position.z += (this.targetZ - this.group.position.z) * f;
+    /** resetTo — Snap to a position and clear the buffer (spawn/teleport). */
+    resetTo(x, z, angle = 0) {
+        this.group.position.x = x;
+        this.group.position.z = z;
+        this.group.rotation.y = angle;
+        this.targetX = x; this.targetZ = z; this.targetAngle = angle;
+        this.buffer = [{ t: performance.now(), x, z, angle }];
+    }
 
-        // Smooth angle interpolation
-        let diff = this.targetAngle - this.group.rotation.y;
-        while (diff > Math.PI) diff -= Math.PI * 2;
-        while (diff < -Math.PI) diff += Math.PI * 2;
-        this.group.rotation.y += diff * f;
+    /**
+     * interpolateBuffered — Place the car where it was `delayMs` ago by
+     * interpolating between the two bracketing snapshots. Smooth even when
+     * packets arrive unevenly. Only touches x/z and yaw; y is owned by the
+     * ramp/air-physics in the game loop.
+     */
+    interpolateBuffered(delayMs = 100) {
+        const buf = this.buffer;
+        if (buf.length === 0) return;
 
-        // Animate visuals for remote cars
-        // Estimate speed from movement or use server target
-        const estSpeed = this.targetSpeed !== undefined ? this.targetSpeed : diff * 10; 
-        const estSteer = this.targetSteer !== undefined ? this.targetSteer : 0;
-        this._animateCarVisuals(estSpeed, estSteer, estSpeed > 5, estSpeed < -5, 0.016);
+        const renderT = performance.now() - delayMs;
+
+        // Older than everything we have (or single sample) → use the oldest.
+        if (buf.length === 1 || renderT <= buf[0].t) {
+            this._applySnap(buf[0].x, buf[0].z, buf[0].angle);
+            this._animateCarVisuals(0, 0, false, false, 0.016);
+            return;
+        }
+
+        // Find the pair bracketing renderT.
+        let i = -1;
+        for (let k = 0; k < buf.length - 1; k++) {
+            if (buf[k].t <= renderT && renderT <= buf[k + 1].t) { i = k; break; }
+        }
+
+        // Buffer starved (renderT newer than newest) → hold at the newest.
+        if (i === -1) {
+            const s = buf[buf.length - 1];
+            this._applySnap(s.x, s.z, s.angle);
+            this._animateCarVisuals(0, 0, false, false, 0.016);
+            return;
+        }
+
+        const a = buf[i], b = buf[i + 1];
+        const span  = (b.t - a.t) || 1;
+        const alpha = Math.min(1, Math.max(0, (renderT - a.t) / span));
+
+        const nx = a.x + (b.x - a.x) * alpha;
+        const nz = a.z + (b.z - a.z) * alpha;
+
+        // Estimate speed from how far it moved, for wheel spin / lean.
+        const dist    = Math.hypot(nx - this.group.position.x, nz - this.group.position.z);
+        const estSpeed = dist / 0.016;
+
+        this.group.position.x = nx;
+        this.group.position.z = nz;
+
+        // Shortest-path yaw interpolation.
+        let d = b.angle - a.angle;
+        while (d > Math.PI)  d -= Math.PI * 2;
+        while (d < -Math.PI) d += Math.PI * 2;
+        this.group.rotation.y = a.angle + d * alpha;
+
+        this._animateCarVisuals(estSpeed, 0, estSpeed > 5, false, 0.016);
+    }
+
+    _applySnap(x, z, angle) {
+        this.group.position.x = x;
+        this.group.position.z = z;
+        this.group.rotation.y = angle;
     }
 
     _animateCarVisuals(speed, steerInput, isAccel, isBraking, dt, isDrifting) {
@@ -607,7 +877,7 @@ export class Car {
                 this.exhaustPipes.forEach(ep => {
                     const exPos = new THREE.Vector3();
                     ep.getWorldPosition(exPos);
-                    exPos.y += 0.8;
+                    exPos.y += 0.15;
                     window.particleSystem.spawnExhaustSmoke(exPos, 1);
                 });
             }
@@ -654,10 +924,14 @@ export class Car {
     destroy() {
         this.scene.remove(this.group);
         this.group.traverse(child => {
+            // Geometries are per-car — always dispose.
             if (child.geometry) child.geometry.dispose();
-            if (child.material) {
-                if (child.material.map) child.material.map.dispose();
-                child.material.dispose();
+            // Materials/textures may be shared across every car; only dispose
+            // the per-instance ones (name tag, underglow) — never shared ones.
+            const mat = child.material;
+            if (mat && !mat.userData.shared) {
+                if (mat.map) mat.map.dispose();
+                mat.dispose();
             }
         });
     }

@@ -7,11 +7,13 @@
 // `radius` is the collision radius in server units. It mirrors the client's
 // getRadius() (bodyL / 2 in 3D units) scaled by Network.SCALE (×10), so
 // server-side collision detection matches what the player sees.
+// `topSpeed` is the vehicle's max speed in server units/sec = the client's
+// 3D maxSpeed × Network.SCALE (×10) — used for movement validation.
 const VEHICLE_TYPES = {
-    car:    { maxSpeed: 400, maxHealth:  80, turnSpeed: 220, drag: 300, width: 40, height: 20, radius: 20 },
-    pickup: { maxSpeed: 320, maxHealth: 120, turnSpeed: 180, drag: 350, width: 48, height: 24, radius: 22.5 },
-    van:    { maxSpeed: 250, maxHealth: 180, turnSpeed: 140, drag: 400, width: 56, height: 28, radius: 25 },
-    tank:   { maxSpeed: 180, maxHealth: 280, turnSpeed: 100, drag: 500, width: 64, height: 36, radius: 27.5 }
+    car:    { maxSpeed: 400, maxHealth:  80, turnSpeed: 220, drag: 300, width: 40, height: 20, radius: 20,   topSpeed: 800 },
+    pickup: { maxSpeed: 320, maxHealth: 120, turnSpeed: 180, drag: 350, width: 48, height: 24, radius: 22.5, topSpeed: 650 },
+    van:    { maxSpeed: 250, maxHealth: 180, turnSpeed: 140, drag: 400, width: 56, height: 28, radius: 25,   topSpeed: 500 },
+    tank:   { maxSpeed: 180, maxHealth: 280, turnSpeed: 100, drag: 500, width: 64, height: 36, radius: 27.5, topSpeed: 380 }
 };
 
 /**
@@ -21,6 +23,15 @@ const VEHICLE_TYPES = {
 function getRadius(vehicleType) {
     const type = VEHICLE_TYPES[vehicleType] ? vehicleType : 'car';
     return VEHICLE_TYPES[type].radius;
+}
+
+/**
+ * getTopSpeed(vehicleType)
+ * Max speed (server units/sec) for a vehicle type, defaulting to car.
+ */
+function getTopSpeed(vehicleType) {
+    const type = VEHICLE_TYPES[vehicleType] ? vehicleType : 'car';
+    return VEHICLE_TYPES[type].topSpeed;
 }
 
 // --- Arena dimensions ---
@@ -109,5 +120,6 @@ module.exports = {
     createPlayer,
     getRandomColor,
     getRandomSpawnPoint,
-    getRadius
+    getRadius,
+    getTopSpeed
 };

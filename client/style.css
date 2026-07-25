@@ -2,13 +2,18 @@
    Vehikill — Premium Dark Theme + 3D HUD
    ============================================================================ */
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;900&display=swap');
-
 :root {
+  /* System UI font stack — no external CDN, looks native on every OS */
+  --ui-font: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+
   /* Default to 'storm' theme colors */
   --theme-bg: rgba(42, 42, 42, 0.6);
   --theme-accent: #7777cc;
   --theme-border: rgba(119, 119, 204, 0.5);
+
+  /* Shared surface tokens for consistent panels */
+  --panel-bg: rgba(0, 0, 0, 0.55);
+  --panel-border: rgba(255, 255, 255, 0.1);
 }
 
 /* ---- Reset ---- */
@@ -22,7 +27,7 @@ html {
 
 body {
   background: #050510;
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--ui-font);
   overflow: hidden;
   width: 100vw;
   height: 100%;
@@ -46,6 +51,15 @@ body {
   height: 100% !important;
 }
 
+/* ---- Cinematic Vignette (subtle depth around the edges) ---- */
+#vignette {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 4;
+  background: radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,0.35) 100%);
+}
+
 /* ---- Damage Flash Overlay ---- */
 #damage-flash {
   position: fixed;
@@ -58,6 +72,45 @@ body {
   transition: opacity 0.1s;
 }
 
+/* ---- Connection Status Toast ---- */
+#connection-status {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translate(-50%, -24px);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  background: rgba(0, 0, 0, 0.72);
+  border: 1px solid var(--panel-border);
+  border-radius: 30px;
+  padding: 8px 18px;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  color: #eee;
+  z-index: 400;
+  opacity: 0;
+  pointer-events: none;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+#connection-status.visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+#connection-status .cs-dot {
+  width: 9px; height: 9px;
+  border-radius: 50%;
+  background: #f1c40f;
+  box-shadow: 0 0 10px currentColor;
+  animation: cs-blink 1s ease-in-out infinite;
+}
+#connection-status.ok    .cs-dot { background: #2ecc71; animation: none; }
+#connection-status.error .cs-dot { background: #e74c3c; }
+@keyframes cs-blink { 0%, 100% { opacity: 1; } 50% { opacity: 0.3; } }
+
 /* ============================================================================
    HUD
    ============================================================================ */
@@ -68,7 +121,7 @@ body {
   width: 100vw; height: 100vh;
   pointer-events: none;
   z-index: 10;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
 }
 
 /* ---- Health Bar ---- */
@@ -243,7 +296,7 @@ body {
   padding: 4px 18px;
   border-radius: 8px;
   z-index: 50;
-  font-family: 'Inter', monospace;
+  font-family: ui-monospace, 'Cascadia Mono', 'Segoe UI Mono', Menlo, Consolas, monospace;
   border: 1px solid rgba(255,255,255,0.1);
 }
 
@@ -538,7 +591,7 @@ body {
 #respawn-btn {
   margin-top: 8px;
   padding: 14px 48px;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 18px;
   font-weight: 800;
   letter-spacing: 2px;
@@ -650,7 +703,7 @@ body {
   border-radius: 8px;
   padding: 10px 18px;
   font-size: 18px;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   color: #fff;
   text-align: center;
   width: 280px;
@@ -770,7 +823,7 @@ body {
   padding: 14px 50px;
   font-size: 22px;
   font-weight: 800;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   letter-spacing: 3px;
   cursor: pointer;
   transition: all 0.2s ease;
@@ -784,6 +837,106 @@ body {
 
 #play-btn:active {
   transform: scale(0.98);
+}
+
+/* ============================================================================
+   POLISH — glow, pulses, and micro-interactions
+   ============================================================================ */
+
+/* Menu title: theme-tinted glow + a slow light sweep across the letters */
+#menu-title {
+  position: relative;
+  filter: drop-shadow(0 4px 24px rgba(0, 0, 0, 0.6));
+}
+#menu-title::after {
+  content: 'VEHIKILL';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,0.85) 50%, transparent 70%);
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  opacity: 0.7;
+  animation: title-sheen 4.5s ease-in-out infinite;
+  pointer-events: none;
+}
+@keyframes title-sheen {
+  0%, 100% { background-position: -200% 0; }
+  50%      { background-position: 200% 0; }
+}
+
+/* Play button: gentle breathing glow so the eye lands on it */
+#play-btn {
+  box-shadow: 0 0 0 0 var(--theme-accent);
+  animation: play-pulse 2.4s ease-in-out infinite;
+}
+@keyframes play-pulse {
+  0%, 100% { box-shadow: 0 6px 22px rgba(0,0,0,0.45), 0 0 0 rgba(0,0,0,0); }
+  50%      { box-shadow: 0 6px 26px rgba(0,0,0,0.55), 0 0 34px -6px var(--theme-accent); }
+}
+#play-btn:hover { animation: none; }
+
+/* Critical health: the bar pulses red when low */
+#health-fill.critical {
+  animation: hp-critical 0.7s ease-in-out infinite;
+}
+@keyframes hp-critical {
+  0%, 100% { filter: brightness(1); }
+  50%      { filter: brightness(1.6) drop-shadow(0 0 6px #e74c3c); }
+}
+
+/* Coin gain: quick bump so pickups feel rewarding */
+#coin-counter.bump { animation: coin-bump 0.3s ease; }
+@keyframes coin-bump {
+  0%   { transform: scale(1); }
+  40%  { transform: scale(1.35); }
+  100% { transform: scale(1); }
+}
+
+/* Speedometer: needle turns hot near top speed */
+#speed-value.boost {
+  color: #ffdd33;
+  text-shadow: 0 0 24px rgba(255, 200, 0, 0.6);
+}
+
+/* Vintage vehicle SVG icons (menu + shop) — tinted with the theme accent */
+.vc-icon, .shop-icon {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.veh-svg {
+  width: 64px;
+  height: auto;
+  color: var(--theme-accent);
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
+  transition: color 0.2s, transform 0.2s;
+}
+.shop-icon .veh-svg { width: 50px; }
+.vehicle-card:hover .veh-svg,
+.shop-card:hover .veh-svg { transform: translateY(-1px); }
+.vehicle-card.selected .veh-svg,
+.shop-card.selected .veh-svg { color: #ffffff; }
+
+/* Keyboard accessibility: visible focus ring on interactive controls */
+#play-btn:focus-visible,
+#respawn-btn:focus-visible,
+#player-name:focus-visible,
+.vehicle-card:focus-visible,
+.shop-card:focus-visible {
+  outline: 2px solid var(--theme-accent);
+  outline-offset: 3px;
+}
+
+/* Respect users who prefer reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  #play-btn, #menu-title::after, #health-fill.critical,
+  #coin-counter.bump, #winner-crown, #winner-subtitle,
+  #menu-screen::before, #connection-status .cs-dot {
+    animation: none !important;
+  }
 }
 
 /* ============================================================================
@@ -894,7 +1047,7 @@ body {
   transform: translateX(-50%);
   background: rgba(180, 150, 0, 0.85);
   color: #111;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 1px;
@@ -913,7 +1066,7 @@ body {
   transform: translateX(-50%);
   background: var(--theme-accent, #7777cc);
   color: #111;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 15px;
   font-weight: 800;
   letter-spacing: 2px;
@@ -968,7 +1121,7 @@ body {
 }
 
 #ctrl-panel-title {
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 15px;
   font-weight: 700;
   letter-spacing: 2px;
@@ -1017,7 +1170,7 @@ body {
 }
 
 .ctrl-preset-name {
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 12px;
   font-weight: 700;
   letter-spacing: 1.5px;
@@ -1026,7 +1179,7 @@ body {
 }
 
 .ctrl-preset-desc {
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 10px;
   color: #888;
 }
@@ -1039,7 +1192,7 @@ body {
 #ctrl-panel-actions button {
   flex: 1;
   padding: 11px 0;
-  font-family: 'Inter', sans-serif;
+  font-family: var(--ui-font);
   font-size: 13px;
   font-weight: 700;
   letter-spacing: 1px;

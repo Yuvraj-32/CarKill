@@ -3,15 +3,27 @@
 // Express static file server + Socket.io real-time game server
 // ============================================================
 
-const path    = require('path');
-const express = require('express');
-const http    = require('http');
-const { Server } = require('socket.io');
-const GameRoom = require('./GameRoom');
+const path        = require('path');
+const express     = require('express');
+const http        = require('http');
+const compression = require('compression');
+const { Server }  = require('socket.io');
+const GameRoom    = require('./GameRoom');
 
 // --- Express + HTTP setup ---
 const app    = express();
 const server = http.createServer(app);
+
+// Gzip all responses (JS, Three.js, etc.) so local assets load as fast as
+// the old CDN did — no external dependency, and the version is locked.
+app.use(compression());
+
+// Serve Three.js locally from node_modules (referenced by the client's
+// import map) instead of a third-party CDN. Long-cache since it's versioned.
+app.use('/vendor/three', express.static(
+    path.join(__dirname, '..', 'node_modules', 'three'),
+    { maxAge: '30d', immutable: true }
+));
 
 // Serve the client/ directory (one level up from server/)
 app.use(express.static(path.join(__dirname, '..', 'client')));
@@ -190,8 +202,8 @@ setInterval(() => {
     if (coinSpawns.length) io.emit('coinsSpawned', coinSpawns);
     if (deaths.length)     io.emit('leaderboard', room.getLeaderboard());
 
-    // Authoritative world snapshot
-    io.emit('gameState', room.getGameState());
+    // Authoritative world snapshot (lean — dynamic fields only)
+    io.emit('gameState', room.getStateSnapshot());
 }, 50);
 
 // ============================================================
