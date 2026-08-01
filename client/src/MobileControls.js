@@ -11,7 +11,6 @@ const BUTTON_DEFS = [
     { id: 'btn-left',   label: '◀', key: 'ArrowLeft'  },
     { id: 'btn-right',  label: '▶', key: 'ArrowRight' },
     { id: 'btn-up',     label: '▲', key: 'ArrowUp'    },
-    { id: 'btn-drift',  label: '💨', key: 'Space'      },
     { id: 'btn-down',   label: '▼', key: 'ArrowDown'  },
 ];
 
@@ -24,7 +23,6 @@ const PRESETS = {
             'btn-left':  [4,  12],
             'btn-right': [16, 12],
             'btn-up':    [76, 18],
-            'btn-drift': [88, 18],
             'btn-down':  [82, 8 ],
         }
     },
@@ -35,7 +33,6 @@ const PRESETS = {
             'btn-left':  [2,  22],
             'btn-right': [18, 22],
             'btn-up':    [78, 22],
-            'btn-drift': [92, 22],
             'btn-down':  [85, 10],
         }
     },
@@ -44,7 +41,6 @@ const PRESETS = {
         desc: 'Gas on left, steer on right',
         positions: {
             'btn-up':    [4,  18],
-            'btn-drift': [16, 18],
             'btn-down':  [10, 8 ],
             'btn-left':  [76, 12],
             'btn-right': [88, 12],
@@ -57,7 +53,6 @@ const PRESETS = {
             'btn-left':  [36, 10],
             'btn-right': [56, 10],
             'btn-up':    [46, 22],
-            'btn-drift': [46, 2 ],
             'btn-down':  [56, 2 ],
         }
     }

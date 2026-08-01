@@ -133,7 +133,7 @@ export class Game {
                 backward: this.keys['KeyS'] || this.keys['ArrowDown'],
                 left:     this.keys['KeyA'] || this.keys['ArrowLeft'],
                 right:    this.keys['KeyD'] || this.keys['ArrowRight'],
-                drift:    this.keys['Space']
+                drift:    false // drift mechanic removed
             };
             this.player.updatePhysics(input, delta);
 
