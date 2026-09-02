@@ -10,7 +10,7 @@ import pygame
 from utils import (
     ARENA_WIDTH, ARENA_HEIGHT, DT,
     VEHICLE_RADIUS, MAX_SPEED, ACCELERATION, DRAG, TURN_RATE,
-    VISION_HALF_ANGLE,
+    VISION_HALF_ANGLE, MEMORY_DURATION,
     AVOIDANCE_RAY_LENGTH, AVOIDANCE_RAY_ANGLE,
     clamp, ray_vs_rect, segment_hits_rect, resolve_circle_rect,
 )
@@ -98,8 +98,14 @@ class Vehicle:
     def update_memory(self, opponent: 'Vehicle',
                       obstacles: list, dt: float):
         """
-        Updates vision state. No memory — if opponent is not in the cone,
-        immediately enter search mode.
+        Updates vision state.
+
+        If the opponent is in the vision cone (and unobstructed), we see them
+        live and refresh the memory buffer. Otherwise, for up to
+        MEMORY_DURATION seconds after last seeing them, we keep steering
+        toward a projected position — their last known position advanced
+        along their last known velocity.  Once that window expires we have
+        no fix on them at all and fall back to search mode.
 
         Returns:
             (is_visible: bool, target_pos: Vector2 | None)
@@ -109,12 +115,31 @@ class Vehicle:
         if visible:
             self.in_memory_mode  = False
             self.in_search_mode  = False
-            self.target_pos      = pygame.math.Vector2(opponent.pos)
+            self.last_known_pos  = pygame.math.Vector2(opponent.pos)
+            self.last_known_vel  = pygame.math.Vector2(opponent.vel)
+            self.memory_timer    = MEMORY_DURATION
+            self.memory_elapsed  = 0.0
+            self.target_pos      = pygame.math.Vector2(self.last_known_pos)
             return True, self.target_pos
 
-        # Not visible → instant search mode (no memory buffer)
+        # Not visible → fall back to memory, if any is left
+        if self.last_known_pos is not None and self.memory_timer > 0:
+            self.in_memory_mode  = True
+            self.in_search_mode  = False
+            self.memory_elapsed += dt
+            self.memory_timer    = max(0.0, self.memory_timer - dt)
+
+            projected = self.last_known_pos + self.last_known_vel * self.memory_elapsed
+            projected.x = clamp(projected.x, self.radius, ARENA_WIDTH  - self.radius)
+            projected.y = clamp(projected.y, self.radius, ARENA_HEIGHT - self.radius)
+            self.target_pos = projected
+            return False, self.target_pos
+
+        # Memory exhausted (or opponent never seen) → search mode
         self.in_memory_mode = False
         self.in_search_mode = True
+        self.last_known_pos = None
+        self.last_known_vel = None
         self.target_pos     = None
         return False, None
 

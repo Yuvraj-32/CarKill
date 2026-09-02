@@ -49,13 +49,20 @@ WIN_BONUS      = 10          # bonus points for the winner
 OBSTACLE_COUNT = 10
 
 # ── Personality tuning ─────────────────────────────────────────────────────────
+BERSERKER_BLIND_CHARGE_TIME = 2.5 # seconds to keep charging straight after losing memory, before wandering
 SURVIVOR_SAFE_DIST       = 200    # X  – distance Survivor tries to maintain
+SURVIVOR_SCAN_INTERVAL   = 1.5    # seconds between "check around" open-direction scans
+SURVIVOR_SCAN_RAYS       = 8      # rays cast in a full circle during a scan
+SURVIVOR_SCAN_RAY_LENGTH = 220    # px – scan ray length (longer than avoidance rays)
 MATADOR_CHARGE_DIST      = 150    # Y  – dodge triggers when opponent within this range
 MATADOR_CHARGE_SPEED     = 1.0    # px/frame  (≈ 60 px/s) – minimum charge speed
 MATADOR_EVASION_TIME     = 0.55   # seconds of hard-steer evasion
+MATADOR_MAX_FLANK_ANGLE  = 50     # degrees – max ram-approach offset at opponent's top speed
 VULTURE_ORBIT_DIST       = 250    # Z  – orbit radius while opponent is healthy
 VULTURE_HP_THRESHOLD     = 30     # % HP below which Vulture attacks
-VULTURE_SPEED_THRESHOLD  = 0.5    # px/frame below which Vulture attacks
+VULTURE_SPEED_THRESHOLD  = 0.5    # px/frame below which Vulture attacks (immobilized/fleeing)
+VULTURE_CHARGE_SPEED     = 1.5    # px/frame closing speed above which opponent counts as "charging"
+VULTURE_SELF_SURVIVE_HP  = 50     # % HP – Vulture holds and clashes at/above this, flees below it
 RANDOM_SWITCH_INTERVAL   = 1.5    # W seconds between Random re-rolls
 
 # ── Colours ────────────────────────────────────────────────────────────────────
