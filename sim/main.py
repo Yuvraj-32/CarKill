@@ -194,7 +194,14 @@ def main() -> None:
     screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
     pygame.display.set_caption('Vehikill – Agent Combat Simulation')
 
+    import random
+    
+    # Save current random state, seed with a constant for fixed environment
+    state = random.getstate()
+    random.seed(42)  # Fixed seed for obstacles
     obstacles = generate_obstacles(OBSTACLE_COUNT)
+    # Restore random state so agents still behave stochastically
+    random.setstate(state)
 
     if args.match:
         key_a, key_b = args.match[0].upper(), args.match[1].upper()
