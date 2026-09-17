@@ -4,19 +4,29 @@ matador.py  –  Personality: The Matador
 State machine:
   WAITING  →  sits still, watching for a charge
   EVADING  →  hard-steer 90° with full throttle for EVASION_TIME seconds
-  RAMMING  →  target opponent's rear and charge at full throttle
+  RAMMING  →  flank the opponent's rear and charge at full throttle
 
 Transitions:
   WAITING  → EVADING  when opponent is closing fast within MATADOR_CHARGE_DIST
   EVADING  → RAMMING  when evasion timer expires
   RAMMING  → WAITING  after a timeout (prevents infinite stuck-in-RAMMING)
+
+RAMMING doesn't aim at a fixed point directly behind the opponent — a
+predictable straight-line approach is exactly what a slow/refusing-to-charge
+opponent can bait and out-turn. Instead the ram target is offset around the
+opponent by an angle that scales with the opponent's own speed (faster
+opponent → wider flanking swing before cutting in behind them), on the same
+side it already dodged toward.
 """
 
 from __future__ import annotations
+import math
+import pygame
 from agents.base_agent import BaseAgent
 from utils import (steer_toward, clamp,
                    MATADOR_CHARGE_DIST, MATADOR_CHARGE_SPEED,
-                   MATADOR_EVASION_TIME, VEHICLE_RADIUS,
+                   MATADOR_EVASION_TIME, MATADOR_MAX_FLANK_ANGLE,
+                   VEHICLE_RADIUS, MAX_SPEED,
                    AVOIDANCE_WEIGHT)
 
 
@@ -82,8 +92,7 @@ class Matador(BaseAgent):
                 return 0.0, 0.0
 
             if opponent is not None:
-                rear_pos = (opponent.pos
-                            - opponent.forward * (opponent.radius + VEHICLE_RADIUS + 8))
+                rear_pos = self._flank_rear_pos(opponent)
             else:
                 rear_pos = target_pos
 
@@ -93,6 +102,25 @@ class Matador(BaseAgent):
             return steer_toward(v, rear_pos), 1.0
 
         return 0.0, 0.0
+
+    # ── Speed-scaled flanking ram point ───────────────────────────────────────
+
+    def _flank_rear_pos(self, opponent):
+        """
+        Rear-approach point, swung to one side by an angle proportional to
+        the opponent's current speed (0° = straight behind at standstill,
+        up to MATADOR_MAX_FLANK_ANGLE at the opponent's top speed). Uses the
+        same side (self.evasion_dir) already picked during the dodge.
+        """
+        opp_speed    = opponent.vel.length()
+        speed_ratio  = clamp(opp_speed / MAX_SPEED, 0.0, 1.0)
+        flank_angle  = speed_ratio * MATADOR_MAX_FLANK_ANGLE * self.evasion_dir
+
+        behind_angle = math.degrees(math.atan2(-opponent.forward.y, -opponent.forward.x))
+        rad          = math.radians(behind_angle + flank_angle)
+        offset_dir   = pygame.math.Vector2(math.cos(rad), math.sin(rad))
+
+        return opponent.pos + offset_dir * (opponent.radius + VEHICLE_RADIUS + 8)
 
     # ── Override to keep state machine in sync ────────────────────────────────
 
