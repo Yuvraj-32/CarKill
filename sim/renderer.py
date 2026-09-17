@@ -170,13 +170,19 @@ class Renderer:
         label = self.font_sm.render(v.name, True, color)
         scr.blit(label, (cx - label.get_width() // 2, cy + r + 4))
 
-        # State badge (SEARCH / MEMORY)
+        # State badge (SEARCH / MEMORY) and custom badge text
+        y_offset = cy + r + 18
+        if getattr(v, 'badge_text', None):
+            custom_badge = self.font_sm.render(v.badge_text, True, color)
+            scr.blit(custom_badge, (cx - custom_badge.get_width() // 2, y_offset))
+            y_offset += 14
+
         if v.in_search_mode:
             badge = self.font_sm.render('SEARCH', True, C_YELLOW)
-            scr.blit(badge, (cx - badge.get_width() // 2, cy + r + 18))
+            scr.blit(badge, (cx - badge.get_width() // 2, y_offset))
         elif v.in_memory_mode:
             badge = self.font_sm.render('MEMORY', True, (210, 120, 50))
-            scr.blit(badge, (cx - badge.get_width() // 2, cy + r + 18))
+            scr.blit(badge, (cx - badge.get_width() // 2, y_offset))
 
     # ── HUD strip ─────────────────────────────────────────────────────────────
 

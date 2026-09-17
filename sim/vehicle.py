@@ -46,6 +46,7 @@ class Vehicle:
         self.in_memory_mode = False
         self.in_search_mode = True   # start searching until first sight
         self.target_pos: pygame.math.Vector2 | None = None
+        self.badge_text: str | None = None
 
         # ── Squiggly wander (stacked sines) ───────────────────────────────────
         self.wander_phase_a = random.uniform(0, 2 * math.pi)

@@ -38,10 +38,11 @@ from agents.survivor     import Survivor
 from agents.matador      import Matador
 from agents.vulture      import Vulture
 from agents.random_agent import RandomAgent
+from agents.joker        import Joker
 
 # ── Registry ───────────────────────────────────────────────────────────────────
 
-ALL_AGENTS = [Berserker, Survivor, Matador, Vulture, RandomAgent]
+ALL_AGENTS = [Berserker, Survivor, Matador, Vulture, RandomAgent, Joker]
 
 AGENT_REGISTRY = {
     'BER': Berserker,
@@ -49,6 +50,7 @@ AGENT_REGISTRY = {
     'MAT': Matador,
     'VUL': Vulture,
     'RND': RandomAgent,
+    'JOK': Joker,
 }
 
 # ── Single match ───────────────────────────────────────────────────────────────
