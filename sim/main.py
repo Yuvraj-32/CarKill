@@ -56,14 +56,13 @@ AGENT_REGISTRY = {
 # ── Single match ───────────────────────────────────────────────────────────────
 
 def run_match(AgentA_cls, AgentB_cls, screen: pygame.Surface,
+              obstacles: list,
               default_speed: int = 1,
               match_num: int = 0, total_matches: int = 0) -> dict:
     """
     Run one 2-minute match between AgentA and AgentB.
     Returns a results dict with keys: points_a, points_b, deaths_a, deaths_b, winner.
     """
-    obstacles = generate_obstacles(OBSTACLE_COUNT)
-
     # Spawn on opposite sides, facing each other
     va = Vehicle(AgentA_cls.NAME, AGENT_COLOURS[AgentA_cls.NAME],
                  (ARENA_WIDTH * 0.12, ARENA_HEIGHT * 0.50))
@@ -109,13 +108,13 @@ def run_match(AgentA_cls, AgentB_cls, screen: pygame.Surface,
 
 # ── Full tournament ────────────────────────────────────────────────────────────
 
-def run_tournament(screen: pygame.Surface, default_speed: int = 1) -> None:
+def run_tournament(screen: pygame.Surface, obstacles: list, default_speed: int = 1) -> None:
     """
-    Run all 20 directed round-robin matches (5 agents × 4 opponents).
+    Run all 30 directed round-robin matches (6 agents × 5 opponents).
     Appends results to match_results.csv.
     """
     matchups = [(A, B) for A in ALL_AGENTS for B in ALL_AGENTS if A is not B]
-    total    = len(matchups)   # 20
+    total    = len(matchups)   # 30
 
     _print_header(total)
 
@@ -123,7 +122,7 @@ def run_tournament(screen: pygame.Surface, default_speed: int = 1) -> None:
         label = f"Match {i:2d}/{total}: {AgentA.NAME:10s} vs {AgentB.NAME}"
         print(label, end='  ', flush=True)
 
-        result = run_match(AgentA, AgentB, screen, default_speed,
+        result = run_match(AgentA, AgentB, screen, obstacles, default_speed,
                            match_num=i, total_matches=total)
 
         data_logger.record_match(
@@ -195,6 +194,8 @@ def main() -> None:
     screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
     pygame.display.set_caption('Vehikill – Agent Combat Simulation')
 
+    obstacles = generate_obstacles(OBSTACLE_COUNT)
+
     if args.match:
         key_a, key_b = args.match[0].upper(), args.match[1].upper()
         if key_a not in AGENT_REGISTRY or key_b not in AGENT_REGISTRY:
@@ -204,7 +205,7 @@ def main() -> None:
         AgentB = AGENT_REGISTRY[key_b]
         print(f'\nRunning single match: {AgentA.NAME} vs {AgentB.NAME}\n')
 
-        result = run_match(AgentA, AgentB, screen, args.speed,
+        result = run_match(AgentA, AgentB, screen, obstacles, args.speed,
                            match_num=1, total_matches=1)
         data_logger.record_match(
             matchup_id = f"{AgentA.NAME} vs {AgentB.NAME}",
@@ -217,7 +218,7 @@ def main() -> None:
         df = data_logger.save('match_results.csv')
         print(df.to_string(index=False))
     else:
-        run_tournament(screen, args.speed)
+        run_tournament(screen, obstacles, args.speed)
 
     pygame.quit()
 
