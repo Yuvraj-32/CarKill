@@ -4,6 +4,56 @@ utils.py  –  Constants, colours, and shared math helpers for the Vehicle Comba
 
 import math
 import pygame
+import numpy as np
+
+class KalmanTracker:
+    def __init__(self, dt: float):
+        self.dt = dt
+        self.x = np.zeros((4, 1), dtype=np.float32)
+        
+        self.F = np.array([
+            [1, 0, dt, 0],
+            [0, 1, 0, dt],
+            [0, 0, 1, 0],
+            [0, 0, 0, 1]
+        ], dtype=np.float32)
+        
+        self.H = np.array([
+            [1, 0, 0, 0],
+            [0, 1, 0, 0]
+        ], dtype=np.float32)
+        
+        self.P = np.eye(4, dtype=np.float32) * 1000.0
+        
+        # Process noise covariance
+        q = 50.0
+        self.Q = np.array([
+            [(dt**4)/4, 0, (dt**3)/2, 0],
+            [0, (dt**4)/4, 0, (dt**3)/2],
+            [(dt**3)/2, 0, dt**2, 0],
+            [0, (dt**3)/2, 0, dt**2]
+        ], dtype=np.float32) * q
+        
+        # Measurement noise covariance
+        self.R = np.eye(2, dtype=np.float32) * 5.0
+
+    def init(self, pos_x: float, pos_y: float, vel_x: float, vel_y: float):
+        self.x = np.array([[pos_x], [pos_y], [vel_x], [vel_y]], dtype=np.float32)
+        self.P = np.eye(4, dtype=np.float32) * 10.0
+
+    def predict(self) -> tuple[float, float]:
+        self.x = np.dot(self.F, self.x)
+        self.P = np.dot(np.dot(self.F, self.P), self.F.T) + self.Q
+        return float(self.x[0,0]), float(self.x[1,0])
+
+    def update(self, pos_x: float, pos_y: float) -> tuple[float, float]:
+        Z = np.array([[pos_x], [pos_y]], dtype=np.float32)
+        y = Z - np.dot(self.H, self.x)
+        S = np.dot(self.H, np.dot(self.P, self.H.T)) + self.R
+        K = np.dot(np.dot(self.P, self.H.T), np.linalg.inv(S))
+        self.x = self.x + np.dot(K, y)
+        self.P = self.P - np.dot(K, np.dot(self.H, self.P))
+        return float(self.x[0,0]), float(self.x[1,0])
 
 # ── Arena ──────────────────────────────────────────────────────────────────────
 ARENA_WIDTH  = 900

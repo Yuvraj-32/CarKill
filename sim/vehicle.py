@@ -39,8 +39,7 @@ class Vehicle:
         self.steer    = 0.0   # −1 … +1
 
         # ── Vision / Memory ────────────────────────────────────────────────────
-        self.last_known_pos: pygame.math.Vector2 | None = None
-        self.last_known_vel: pygame.math.Vector2 | None = None
+        self.kalman_tracker = None
         self.memory_timer   = 0.0    # seconds remaining in memory window
         self.memory_elapsed = 0.0    # seconds since opponent left vision
         self.in_memory_mode = False
@@ -94,43 +93,43 @@ class Vehicle:
                 return False
         return True
 
-    # ── 3-second memory ────────────────────────────────────────────────────────
+    # ── 3-second memory (Kalman Filter) ────────────────────────────────────────
 
     def update_memory(self, opponent: 'Vehicle',
                       obstacles: list, dt: float):
         """
-        Updates vision state.
-
-        If the opponent is in the vision cone (and unobstructed), we see them
-        live and refresh the memory buffer. Otherwise, for up to
-        MEMORY_DURATION seconds after last seeing them, we keep steering
-        toward a projected position — their last known position advanced
-        along their last known velocity.  Once that window expires we have
-        no fix on them at all and fall back to search mode.
-
-        Returns:
-            (is_visible: bool, target_pos: Vector2 | None)
+        Updates vision state using a Kalman Filter for tracking.
+        When visible, the filter is updated with live coordinates.
+        When blinded, the filter predicts the opponent's movement for up to
+        MEMORY_DURATION seconds before falling back to search mode.
         """
+        from utils import KalmanTracker
         visible = self.can_see(opponent.pos, obstacles)
 
         if visible:
+            if self.kalman_tracker is None:
+                self.kalman_tracker = KalmanTracker(dt)
+                self.kalman_tracker.init(opponent.pos.x, opponent.pos.y, opponent.vel.x, opponent.vel.y)
+            else:
+                self.kalman_tracker.predict()
+                self.kalman_tracker.update(opponent.pos.x, opponent.pos.y)
+
             self.in_memory_mode  = False
             self.in_search_mode  = False
-            self.last_known_pos  = pygame.math.Vector2(opponent.pos)
-            self.last_known_vel  = pygame.math.Vector2(opponent.vel)
             self.memory_timer    = MEMORY_DURATION
             self.memory_elapsed  = 0.0
-            self.target_pos      = pygame.math.Vector2(self.last_known_pos)
+            self.target_pos      = pygame.math.Vector2(self.kalman_tracker.x[0,0], self.kalman_tracker.x[1,0])
             return True, self.target_pos
 
         # Not visible → fall back to memory, if any is left
-        if self.last_known_pos is not None and self.memory_timer > 0:
+        if self.kalman_tracker is not None and self.memory_timer > 0:
             self.in_memory_mode  = True
             self.in_search_mode  = False
             self.memory_elapsed += dt
             self.memory_timer    = max(0.0, self.memory_timer - dt)
 
-            projected = self.last_known_pos + self.last_known_vel * self.memory_elapsed
+            est_x, est_y = self.kalman_tracker.predict()
+            projected = pygame.math.Vector2(est_x, est_y)
             projected.x = clamp(projected.x, self.radius, ARENA_WIDTH  - self.radius)
             projected.y = clamp(projected.y, self.radius, ARENA_HEIGHT - self.radius)
             self.target_pos = projected
@@ -139,8 +138,7 @@ class Vehicle:
         # Memory exhausted (or opponent never seen) → search mode
         self.in_memory_mode = False
         self.in_search_mode = True
-        self.last_known_pos = None
-        self.last_known_vel = None
+        self.kalman_tracker = None
         self.target_pos     = None
         return False, None
 
@@ -252,10 +250,9 @@ class Vehicle:
         self.collision_cooldown = 1.2
 
         # Clear memory — agent re-acquires opponent naturally
+        self.kalman_tracker  = None
         self.memory_timer    = 0.0
         self.memory_elapsed  = 0.0
         self.in_memory_mode  = False
         self.in_search_mode  = True
         self.target_pos      = None
-        self.last_known_pos  = None
-        self.last_known_vel  = None
