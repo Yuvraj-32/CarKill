@@ -40,5 +40,20 @@ class RandomAgent(BaseAgent):
         if abs(avoid) > 0.12:
             steer = clamp(steer + avoid * AVOIDANCE_WEIGHT, -1.0, 1.0)
 
+        # Stuck / Reverse Logic (back out if trapped)
+        if throttle > 0.1 and v.speed < 1.0:
+            self.stuck_timer += dt
+        else:
+            self.stuck_timer = max(0.0, self.stuck_timer - dt * 2)
+
+        if self.stuck_timer > 1.2:
+            self.reverse_timer = 1.0
+            self.stuck_timer = 0.0
+
+        if self.reverse_timer > 0:
+            self.reverse_timer -= dt
+            throttle = -1.0
+            steer = -steer
+
         v.steer    = clamp(steer,    -1.0, 1.0)
         v.throttle = clamp(throttle, -1.0, 1.0)
