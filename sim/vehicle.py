@@ -29,10 +29,12 @@ class Vehicle:
         self.vel     = pygame.math.Vector2(0, 0)
         self.heading = float(random.uniform(0, 360))
 
-        self.health  = 100.0
-        self.radius  = VEHICLE_RADIUS
-        self.points  = 0
-        self.deaths  = 0
+        self.health    = 100.0
+        self.radius    = VEHICLE_RADIUS
+        self.points    = 0
+        self.deaths    = 0
+        self.turn_rate = TURN_RATE   # degrees/frame at steer = ±1; a personality
+                                      # can override this per-vehicle after construction
 
         # Control inputs (set by agents each frame)
         self.throttle = 0.0   # −1 … +1
@@ -189,7 +191,7 @@ class Vehicle:
 
     def physics_step(self, obstacles: list, dt: float) -> None:
         # 1. Rotation
-        self.heading = (self.heading + self.steer * TURN_RATE) % 360.0
+        self.heading = (self.heading + self.steer * self.turn_rate) % 360.0
 
         # 2. Thrust
         fwd       = self.forward

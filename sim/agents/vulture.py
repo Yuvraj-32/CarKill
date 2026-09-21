@@ -1,48 +1,48 @@
 """
 vulture.py  –  Personality: The Vulture
 
-Orbits opponent while healthy/fast. Attacks when the opponent is weak,
-immobilized, or fleeing. Uses vision/memory from base_agent pipeline.
+Opportunistic, health-driven switch: whenever its own health is lower than
+the opponent's, it behaves exactly like Survivor (evade, keeping itself
+safe); whenever its health is higher, it behaves exactly like Berserker
+(full aggression). The comparison runs every tick, so if the fight turns
+against it mid-engagement it immediately drops out into evasion instead of
+riding a losing clash to the end.
 
-Two opportunistic reads on the opponent's own velocity, relative to us:
-  - Opponent moving AWAY (running) → it's not a threat right now and it's
-    an easy chase-down, so attack.
-  - Opponent moving IN FAST (charging) → it *is* a threat. Whether we hold
-    and clash or bail out now depends on our own health, not theirs — a
-    healthy Vulture can afford the trade, a wounded one can't.
+Reuses the Survivor and Berserker personalities internally rather than
+duplicating their logic, so tuning either of those automatically carries
+over to Vulture's two modes.
 """
 
 from agents.base_agent import BaseAgent
-from agents.berserker import Berserker
 from agents.survivor import Survivor
+from agents.berserker import Berserker
+
 
 class Vulture(BaseAgent):
     NAME = 'Vulture'
 
     def __init__(self, vehicle):
         super().__init__(vehicle)
-        self.berserker = Berserker(vehicle)
-        self.survivor = Survivor(vehicle)
+        self._survivor = Survivor(vehicle)
+        self._attacker = Berserker(vehicle)
 
+    # Keep the internal Survivor's obstacle cache (used for its reverse-path
+    # clearance check and open-direction scan) fresh every tick. Vulture is a
+    # BaseAgent itself, so the stuck/reverse-out-of-a-corner logic in
+    # BaseAgent.get_steer_throttle already applies uniformly on top of
+    # whichever mode's compute() ran this tick — no need to ping-pong
+    # stuck_timer/reverse_timer between separate sub-agent instances.
     def get_steer_throttle(self, opponent, obstacles: list, dt: float) -> None:
+        self._survivor._obstacles = obstacles
+        super().get_steer_throttle(opponent, obstacles, dt)
+
+    def compute(self, target_pos, opponent, dt: float,
+                is_visible: bool) -> tuple[float, float]:
         v = self.vehicle
-        if opponent is not None:
-            if opponent.health < v.health:
-                # Inherits Berserker personality
-                v.badge_text = 'Berserker'
-                self.berserker.stuck_timer = self.stuck_timer
-                self.berserker.reverse_timer = self.reverse_timer
-                self.berserker.get_steer_throttle(opponent, obstacles, dt)
-                self.stuck_timer = self.berserker.stuck_timer
-                self.reverse_timer = self.berserker.reverse_timer
-            else:
-                # Behaves as Survivor
-                v.badge_text = 'Survivor'
-                self.survivor.stuck_timer = self.stuck_timer
-                self.survivor.reverse_timer = self.reverse_timer
-                self.survivor.get_steer_throttle(opponent, obstacles, dt)
-                self.stuck_timer = self.survivor.stuck_timer
-                self.reverse_timer = self.survivor.reverse_timer
+
+        if opponent is not None and v.health < opponent.health:
+            v.badge_text = 'Survivor'
+            return self._survivor.compute(target_pos, opponent, dt, is_visible)
         else:
-            v.badge_text = None
-            super().get_steer_throttle(opponent, obstacles, dt)
+            v.badge_text = 'Berserker'
+            return self._attacker.compute(target_pos, opponent, dt, is_visible)

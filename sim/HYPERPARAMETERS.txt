@@ -1,0 +1,172 @@
+VEHIKILL AGENT SIMULATION — PERSONALITY HYPERPARAMETERS
+========================================================
+All values live in sim/utils.py unless noted otherwise. Units: distances in
+pixels (px), speeds in px/frame at a fixed 60 Hz timestep (DT = 1/60 s),
+angles in degrees.
+
+
+SHARED (used by every personality, via the vehicle/base-agent pipeline)
+------------------------------------------------------------------------
+MEMORY_DURATION        = 3.0    seconds
+    How long an agent keeps steering toward a tracked position after
+    losing line of sight to the opponent, before giving up and going to
+    search mode. Tracking itself is a Kalman filter now (vehicle.py's
+    update_memory + utils.KalmanTracker, a constant-velocity model over
+    numpy) — every visible frame it's update()'d with the real observed
+    position; every blind frame it's predict()'d forward instead of the
+    old hand-rolled "last_pos + last_vel * elapsed" straight-line
+    extrapolation. Same 3-second budget, smoother/self-correcting estimate.
+
+VISION_HALF_ANGLE      = 22.5   degrees (45 degree total cone)
+AVOIDANCE_RAY_LENGTH   = 90     px
+AVOIDANCE_RAY_ANGLE    = 15     degrees
+AVOIDANCE_WEIGHT       = 0.85
+    Vision cone and the 3-ray obstacle-avoidance blend applied on top of
+    every personality's steering output.
+
+MAX_SPEED              = 4.0    px/frame
+ACCELERATION           = 0.15   px/frame^2
+TURN_RATE              = 3.5    degrees/frame at steer = +-1 — the DEFAULT.
+    Vehicle supports a per-instance override: `vehicle.turn_rate`,
+    initialized to this shared TURN_RATE in Vehicle.__init__, but a
+    personality can raise its own vehicle's value after construction (see
+    Berserker below, the only one that currently does).
+
+Stuck / reverse-out logic (no dedicated constants, but shared behavior):
+    Every agent — via BaseAgent.get_steer_throttle, or duplicated inline by
+    Matador and Joker, which fully override that method — tracks how long
+    it's been trying to drive forward (throttle > 0.1) while barely moving
+    (speed < 1.0 px/frame). Past 1.2s "stuck", it reverses with inverted
+    steer for 1.0s before resuming normal behavior. This is what actually
+    keeps a corner or dead-end from permanently trapping an agent, on top
+    of (not instead of) each personality's own escape logic (Survivor's
+    scan fallback, Berserker's turn agility, etc).
+
+
+BERSERKER — brute force, intercept-solve aim-lock, sharpest handling on the field
+------------------------------------------------------------------------
+BERSERKER_MAX_LEAD_TIME      = 1.0   seconds
+    Cap on how far ahead the aim intercept-solve extrapolates the
+    opponent's straight-line path. A maneuvering opponent's real path
+    diverges from that projection well before this, so extrapolating
+    further just aims at empty space.
+
+BERSERKER_TERMINAL_RANGE     = 80    px
+    Inside this range, the lead is tapered back to zero (pure pursuit —
+    aim at the opponent's actual position instead of a projected one).
+    Lead is only useful for closing the gap; right at contact range a
+    lead offset is exactly what turns a hit into a clean miss, since the
+    collision radius is tiny (36px total).
+
+BERSERKER_TURN_MULTIPLIER    = 1.8
+    Berserker's own vehicle.turn_rate = TURN_RATE * this (6.3 deg/frame
+    instead of the shared 3.5). This is the change that actually fixed
+    Berserker's hit rate — see note below.
+
+    NOTE — what actually mattered: an earlier pass replaced the naive
+    "aim at pos + vel * (dist/MAX_SPEED)" lead with a proper quadratic
+    intercept solve (the BERSERKER_MAX_LEAD_TIME / BERSERKER_TERMINAL_RANGE
+    pair above). Measured head-to-head, that change alone did NOT
+    meaningfully improve hit rate (flat to slightly worse across Survivor/
+    Matador/Vulture) — the aim math was never the bottleneck. The actual
+    problem: every vehicle shared the same TURN_RATE, but Survivor always
+    re-faces Berserker while backing away and Matador/Vulture actively
+    dodge, so the opponent can re-aim itself away just as fast as Berserker
+    could correct onto it — a perfectly aimed shot still misses if you
+    can't turn fast enough to hold the lock. Giving Berserker its own
+    faster turn_rate (this constant) is what converted "aimed at" into
+    "hit". Measured hits/match (6 seeded matches each, MATCH_DURATION):
+        vs Survivor:  20.7 -> 34.7   (+68%)
+        vs Matador:   18.3 -> 20.0   (+9%)
+        vs Vulture:   15.5 -> 26.8   (+73%)
+    The intercept solve stayed in (it's still more correct, and helps at
+    long range before the turn-rate advantage closes the gap), but the
+    turn_rate boost is the one doing the real work.
+
+
+SURVIVOR — pure evasion, face + reverse
+------------------------------------------------------------------------
+SURVIVOR_SCAN_INTERVAL       = 1.5   seconds
+    How often the "check around" escape-direction scan re-runs while the
+    fallback (blocked-path) mode is active.
+
+SURVIVOR_SCAN_RAYS           = 8
+    Number of rays cast in a full circle around the vehicle during a scan.
+
+SURVIVOR_SCAN_RAY_LENGTH     = 220   px
+    Length of each scan ray, and also the distance checked straight behind
+    the vehicle to decide whether the direct reverse-away path is clear
+    (below this, it's considered open; blocked -> triggers the scan
+    fallback instead of reversing).
+
+
+MATADOR — reactive countering, time-to-impact dodge, speed/distance flank
+------------------------------------------------------------------------
+MATADOR_CHARGE_SPEED         = 1.0   px/frame
+    Minimum closing speed (opponent's velocity component toward Matador)
+    to be considered "charging" at all.
+
+MATADOR_REACTION_TIME        = 0.8   seconds
+    Dodge trigger threshold, based on time-to-impact (distance / closing
+    speed), not a fixed distance. A faster charger is dodged from farther
+    away; a slow one is dodged only once very close.
+
+MATADOR_EVASION_TIME         = 0.55  seconds
+    Duration of the hard 90-degree sideways evasion steer once triggered.
+
+MATADOR_MAX_FLANK_ANGLE      = 50    degrees
+    Maximum angular offset of the RAMMING approach point from directly
+    behind the opponent, reached at the opponent's top speed (MAX_SPEED)
+    and at/beyond MATADOR_FLANK_REFERENCE_DIST away.
+
+MATADOR_FLANK_REFERENCE_DIST = 200   px
+    Distance at/beyond which the flank angle is fully wide; the angle
+    tapers linearly to 0 (straight-behind approach) as Matador closes in,
+    so the final approach lines up precisely.
+
+
+VULTURE — health-relative switch (Survivor <-> Berserker)
+------------------------------------------------------------------------
+No personality-specific constants. Every tick, compares its own health to
+the opponent's: lower -> delegates entirely to Survivor's logic (and all
+of Survivor's constants above apply), higher or equal -> delegates
+entirely to Berserker's logic (including Berserker's own faster turn_rate
+and intercept-solve aim, since it holds a real internal Berserker
+instance and calls its compute() directly). No separate tuning of its own
+by design — its behavior always mirrors whichever of the other two agents
+is currently in charge.
+
+
+RANDOM — pure chaos
+------------------------------------------------------------------------
+RANDOM_SWITCH_INTERVAL       = 1.5   seconds
+    How often steer and throttle are re-rolled to new random values.
+    Ignores vision, memory, and the opponent entirely (still gets
+    obstacle-avoidance blended on top).
+
+
+JOKER — mimics a random real personality, switches every few seconds
+------------------------------------------------------------------------
+Every 3-8 seconds (uniform random) it picks one of Berserker / Survivor /
+Matador / Vulture and mimics that personality's logic until the next
+switch — unpredictable on purpose, so an opponent can't settle into a
+counter-strategy. Its own current pick is shown as a badge above it
+(vehicle.badge_text), same mechanism Vulture uses to show which of its two
+modes is active.
+
+IMPORTANT: Joker inlines its own copies of each personality's logic
+(agents/joker.py) rather than delegating to the real Berserker/Survivor/
+Matador/Vulture classes, and those copies are frozen at the OLD (pre-
+redesign) versions — fixed-distance triggers, no reverse-facing evasion, no
+Kalman-filter-aware aim, no per-vehicle turn_rate boost. That's why the
+"legacy" constants below still exist even though the real personalities no
+longer use them: deleting them would silently break Joker.
+
+Legacy constants (Joker-only — the real personalities don't read these):
+    SURVIVOR_SAFE_DIST       = 200   px
+    MATADOR_CHARGE_DIST      = 150   px
+    VULTURE_ORBIT_DIST       = 250   px
+    VULTURE_HP_THRESHOLD     = 30    %
+    VULTURE_SPEED_THRESHOLD  = 0.5   px/frame
+If Joker's mimicry is ever upgraded to delegate to the real classes instead
+of inlining old logic, these can be deleted along with that inlined code.

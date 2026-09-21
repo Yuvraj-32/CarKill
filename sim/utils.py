@@ -99,21 +99,30 @@ WIN_BONUS      = 10          # bonus points for the winner
 OBSTACLE_COUNT = 10
 
 # ── Personality tuning ─────────────────────────────────────────────────────────
-BERSERKER_BLIND_CHARGE_TIME = 2.5 # seconds to keep charging straight after losing memory, before wandering
-SURVIVOR_SAFE_DIST       = 200    # X  – distance Survivor tries to maintain
-SURVIVOR_SCAN_INTERVAL   = 1.5    # seconds between "check around" open-direction scans
-SURVIVOR_SCAN_RAYS       = 8      # rays cast in a full circle during a scan
-SURVIVOR_SCAN_RAY_LENGTH = 220    # px – scan ray length (longer than avoidance rays)
-MATADOR_CHARGE_DIST      = 150    # Y  – dodge triggers when opponent within this range
-MATADOR_CHARGE_SPEED     = 1.0    # px/frame  (≈ 60 px/s) – minimum charge speed
-MATADOR_EVASION_TIME     = 0.55   # seconds of hard-steer evasion
-MATADOR_MAX_FLANK_ANGLE  = 50     # degrees – max ram-approach offset at opponent's top speed
-VULTURE_ORBIT_DIST       = 250    # Z  – orbit radius while opponent is healthy
-VULTURE_HP_THRESHOLD     = 30     # % HP below which Vulture attacks
-VULTURE_SPEED_THRESHOLD  = 0.5    # px/frame below which Vulture attacks (immobilized/fleeing)
-VULTURE_CHARGE_SPEED     = 1.5    # px/frame closing speed above which opponent counts as "charging"
-VULTURE_SELF_SURVIVE_HP  = 50     # % HP – Vulture holds and clashes at/above this, flees below it
-RANDOM_SWITCH_INTERVAL   = 1.5    # W seconds between Random re-rolls
+# Live constants — used by the current Berserker/Survivor/Matador/Vulture:
+BERSERKER_MAX_LEAD_TIME      = 1.0   # seconds – cap on how far ahead the intercept solve extrapolates
+BERSERKER_TERMINAL_RANGE     = 80    # px – lead tapers to 0 (pure pursuit) inside this range, for reliable contact
+BERSERKER_TURN_MULTIPLIER    = 1.8   # its own turn_rate = TURN_RATE * this – sharper handling than any other
+                                      # vehicle, since ramming is its only purpose and everyone else out-turns
+                                      # the shared TURN_RATE trying to stay away from it
+SURVIVOR_SCAN_INTERVAL       = 1.5   # seconds between "check around" open-direction scans (fallback only)
+SURVIVOR_SCAN_RAYS           = 8     # rays cast in a full circle during a scan
+SURVIVOR_SCAN_RAY_LENGTH     = 220   # px – scan ray length, and reverse-path clearance check length
+MATADOR_CHARGE_SPEED         = 1.0   # px/frame  (≈ 60 px/s) – minimum closing speed to count as "charging"
+MATADOR_REACTION_TIME        = 0.8   # seconds of time-to-impact that triggers the dodge (not a fixed distance)
+MATADOR_EVASION_TIME         = 0.55  # seconds of hard-steer evasion
+MATADOR_MAX_FLANK_ANGLE      = 50    # degrees – max ram-approach offset at opponent's top speed and long range
+MATADOR_FLANK_REFERENCE_DIST = 200   # px – distance at/beyond which the flank angle is fully wide, tapering to 0 as it closes in
+RANDOM_SWITCH_INTERVAL       = 1.5   # W seconds between Random re-rolls
+
+# Legacy constants — the real Berserker/Survivor/Matador/Vulture classes no
+# longer use these, but agents/joker.py inlines the OLD (pre-redesign) logic
+# for each personality it mimics, and still depends on these. Keep them.
+SURVIVOR_SAFE_DIST       = 200    # X  – distance the old Survivor logic tries to maintain
+MATADOR_CHARGE_DIST      = 150    # Y  – old Matador's fixed dodge-trigger distance
+VULTURE_ORBIT_DIST       = 250    # Z  – old Vulture's orbit radius while opponent is healthy
+VULTURE_HP_THRESHOLD     = 30     # % HP below which the old Vulture logic attacks
+VULTURE_SPEED_THRESHOLD  = 0.5    # px/frame below which the old Vulture logic attacks
 
 # ── Colours ────────────────────────────────────────────────────────────────────
 C_BG            = (18,  20,  26)
