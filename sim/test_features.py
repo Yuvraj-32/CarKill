@@ -188,13 +188,29 @@ def test_random_throttle_range():
     assert min(vals) < -0.5 and max(vals) > 0.5 and all(-1 <= t <= 1 for t in vals)
 
 
-def test_berserker_direct_aim():
+def test_berserker_pursues_and_handles_sharper():
+    from utils import TURN_RATE, BERSERKER_TURN_MULTIPLIER
     va = make('Berserker', 100, 300, 0)
-    vb = make('Survivor', 400, 350, 180)
-    vb.vel = V(0, 3)                           # moving target: lead-aim would differ
-    Berserker(va).get_steer_throttle(vb, [], DT)
-    assert abs(va.steer - steer_toward(va, vb.pos)) < 1e-3, "must aim at the live position"
+    vb = make('Survivor', 400, 300, 180)       # stationary target dead ahead
+    ag = Berserker(va)
+    assert abs(va.turn_rate - TURN_RATE * BERSERKER_TURN_MULTIPLIER) < 1e-9
+    ag.get_steer_throttle(vb, [], DT)
+    assert abs(va.steer - steer_toward(va, vb.pos)) < 1e-3, "stationary target → aims at it"
     assert va.throttle == 1.0
+
+
+def test_vulture_rule_and_handling():
+    from utils import TURN_RATE, BERSERKER_TURN_MULTIPLIER
+    for opp_hp, want_badge, want_turn in [(100.0, 'Survivor', TURN_RATE),     # equal → Survivor
+                                          (120.0, 'Survivor', TURN_RATE),     # opponent stronger
+                                          (60.0,  'Berserker', TURN_RATE * BERSERKER_TURN_MULTIPLIER)]:
+        va = make('Vulture', 300, 300, 0)
+        vb = make('Berserker', 500, 300, 180)
+        vb.health = opp_hp
+        va.health = 100.0
+        Vulture(va).get_steer_throttle(vb, [], DT)
+        assert va.badge_text == want_badge, (opp_hp, va.badge_text)
+        assert abs(va.turn_rate - want_turn) < 1e-9
 
 
 def test_joker_delegates_to_real_agents():
@@ -208,6 +224,13 @@ def test_joker_delegates_to_real_agents():
         seen.add(type(j.delegate).__name__)
         assert isinstance(j.delegate, PERSONALITIES[j.current_personality])
     assert len(seen) >= 2
+    # the Berserker handling boost must not leak into other personas
+    from utils import TURN_RATE
+    for _ in range(200):
+        j.switch_timer = 0
+        j.get_steer_throttle(vb, [], DT)
+        if j.current_personality in ('Survivor', 'Matador'):
+            assert abs(va.turn_rate - TURN_RATE) < 1e-9, j.current_personality
 
 
 def test_headless_match_runs():

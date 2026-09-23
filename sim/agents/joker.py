@@ -21,6 +21,7 @@ from agents.berserker import Berserker
 from agents.survivor import Survivor
 from agents.matador import Matador
 from agents.vulture import Vulture
+from utils import TURN_RATE
 
 # Minimum and maximum seconds before switching personality
 SWITCH_MIN = 3.0
@@ -41,12 +42,14 @@ class Joker(BaseAgent):
         super().__init__(vehicle)
         self.current_personality = random.choice(list(PERSONALITIES))
         self.switch_timer = random.uniform(SWITCH_MIN, SWITCH_MAX)
+        vehicle.turn_rate = TURN_RATE      # a Berserker delegate re-applies its own boost
         self.delegate = PERSONALITIES[self.current_personality](vehicle)
 
     def _switch_personality(self) -> None:
         """Pick a new random personality (can repeat) with fresh internal state."""
         self.current_personality = random.choice(list(PERSONALITIES))
         self.switch_timer = random.uniform(SWITCH_MIN, SWITCH_MAX)
+        self.vehicle.turn_rate = TURN_RATE  # drop any previous persona's handling boost
         self.delegate = PERSONALITIES[self.current_personality](self.vehicle)
 
     def get_steer_throttle(self, opponent, obstacles: list, dt: float) -> None:

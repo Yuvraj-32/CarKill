@@ -111,20 +111,25 @@ WIN_BONUS      = 10          # bonus points for the winner
 OBSTACLE_COUNT = 10
 
 # ── Personality tuning ─────────────────────────────────────────────────────────
-BERSERKER_BLIND_CHARGE_TIME = 2.5 # seconds to keep charging straight after losing memory, before wandering
-SURVIVOR_SAFE_DIST       = 260    # X  – Survivor backs away (in reverse) when the opponent is closer
-SURVIVOR_REACT_TTC       = 2.5    # s  – ...or when the opponent would reach it this soon at their current closing speed
-SURVIVOR_MIN_CLOSING     = 0.3    # px/frame – closing slower than this doesn't count as a charge
-SURVIVOR_REAR_CLEAR      = 130    # px of free space needed behind it to keep reversing (room to turn later)
-SURVIVOR_SCAN_INTERVAL   = 1.5    # seconds between "check around" open-direction scans
-SURVIVOR_SCAN_RAYS       = 8      # rays cast in a full circle during a scan
-SURVIVOR_SCAN_RAY_LENGTH = 220    # px – scan ray length (longer than avoidance rays)
-MATADOR_CHARGE_DIST      = 150    # Y  – dodge triggers when opponent within this range
-MATADOR_CHARGE_SPEED     = 1.0    # px/frame  (≈ 60 px/s) – minimum charge speed
-MATADOR_EVASION_TIME     = 0.55   # seconds of hard-steer evasion
-MATADOR_MAX_FLANK_ANGLE  = 50     # degrees – max ram-approach offset at opponent's top speed
-MATADOR_BRAKE_SPEED      = 0.5    # px/frame – Matador brakes on sighting until slower than this
-RANDOM_SWITCH_INTERVAL   = 1.5    # W seconds between Random re-rolls
+BERSERKER_MAX_LEAD_TIME      = 1.0   # seconds – cap on how far ahead the intercept solve extrapolates
+BERSERKER_TERMINAL_RANGE     = 80    # px – lead tapers to 0 (pure pursuit) inside this range, for reliable contact
+BERSERKER_TURN_MULTIPLIER    = 1.8   # its own turn_rate = TURN_RATE * this – sharper handling than any other
+                                      # vehicle, since ramming is its only purpose and everyone else out-turns
+                                      # the shared TURN_RATE trying to stay away from it
+SURVIVOR_SAFE_DIST           = 260   # X  – Survivor backs away (in reverse) when the opponent is closer
+SURVIVOR_REACT_TTC           = 2.5   # s  – ...or when the opponent would reach it this soon at their current closing speed
+SURVIVOR_MIN_CLOSING         = 0.3   # px/frame – closing slower than this doesn't count as a charge
+SURVIVOR_REAR_CLEAR          = 130   # px of free space needed behind it to keep reversing (room to turn later)
+SURVIVOR_SCAN_INTERVAL       = 1.5   # seconds between "check around" open-direction scans (fallback only)
+SURVIVOR_SCAN_RAYS           = 8     # rays cast in a full circle during a scan
+SURVIVOR_SCAN_RAY_LENGTH     = 220   # px – scan ray length
+MATADOR_CHARGE_SPEED         = 1.0   # px/frame  (≈ 60 px/s) – minimum closing speed to count as "charging"
+MATADOR_REACTION_TIME        = 0.8   # seconds of time-to-impact that triggers the dodge (not a fixed distance)
+MATADOR_EVASION_TIME         = 0.55  # seconds of hard-steer evasion
+MATADOR_MAX_FLANK_ANGLE      = 50    # degrees – max ram-approach offset at opponent's top speed and long range
+MATADOR_FLANK_REFERENCE_DIST = 200   # px – distance at/beyond which the flank angle is fully wide, tapering to 0 as it closes in
+MATADOR_BRAKE_SPEED          = 0.5   # px/frame – Matador brakes on sighting until slower than this
+RANDOM_SWITCH_INTERVAL       = 1.5   # W seconds between Random re-rolls
 
 # ── Colours ────────────────────────────────────────────────────────────────────
 C_BG            = (18,  20,  26)
