@@ -1,8 +1,11 @@
 """
 matador.py  –  Personality: The Matador
 
+Roams (shared squiggly wander) until it sees the opponent. On sighting it
+BRAKES to a stop, turns to face them, and holds still, ready to dodge.
+
 State machine:
-  WAITING  →  sits still, watching for a charge
+  WAITING  →  braked to a stop, facing the opponent, watching for a charge
   EVADING  →  hard-steer 90° with full throttle for EVASION_TIME seconds
   RAMMING  →  flank the opponent's rear and charge at full throttle
 
@@ -10,6 +13,10 @@ Transitions:
   WAITING  → EVADING  when opponent is closing fast within MATADOR_CHARGE_DIST
   EVADING  → RAMMING  when evasion timer expires
   RAMMING  → WAITING  after a timeout (prevents infinite stuck-in-RAMMING)
+  any      → WAITING  + roaming when the opponent is lost (search mode)
+
+Hit-impact sense: if the opponent hits it from outside its cone, the target it
+faces is the spot the hit came from, so it turns to look and is ready again.
 
 RAMMING doesn't aim at a fixed point directly behind the opponent — a
 predictable straight-line approach is exactly what a slow/refusing-to-charge
@@ -26,8 +33,8 @@ from agents.base_agent import BaseAgent
 from utils import (steer_toward, clamp,
                    MATADOR_CHARGE_DIST, MATADOR_CHARGE_SPEED,
                    MATADOR_EVASION_TIME, MATADOR_MAX_FLANK_ANGLE,
-                   VEHICLE_RADIUS, MAX_SPEED,
-                   AVOIDANCE_WEIGHT)
+                   MATADOR_BRAKE_SPEED,
+                   VEHICLE_RADIUS, MAX_SPEED)
 
 
 class Matador(BaseAgent):
@@ -40,11 +47,23 @@ class Matador(BaseAgent):
         self.evasion_dir   = 1
         self.ram_timer     = 0.0       # safety timeout for RAMMING state
 
-    # ── Search-mode override ──────────────────────────────────────────────────
+    # ── Search-mode override: roam until the opponent is spotted ──────────────
 
     def on_search_mode(self, dt: float) -> tuple[float, float]:
         self.state = 'WAITING'
         return self.vehicle.get_wander_steer(dt), 0.65
+
+    # ── Braking ───────────────────────────────────────────────────────────────
+
+    def _brake_throttle(self) -> float:
+        """Throttle that brings the vehicle to a stop (works forwards or backwards)."""
+        v     = self.vehicle
+        along = v.vel.dot(v.forward)          # signed speed along the nose
+        if along >  MATADOR_BRAKE_SPEED:
+            return -1.0
+        if along < -MATADOR_BRAKE_SPEED:
+            return  1.0
+        return 0.0
 
     # ── Core personality logic ────────────────────────────────────────────────
 
@@ -72,7 +91,8 @@ class Matador(BaseAgent):
                     self.evasion_timer = MATADOR_EVASION_TIME
                     self.state         = 'EVADING'
 
-            return 0.0, 0.0
+            # Brake to a stop and keep facing the target, ready to dodge.
+            return steer_toward(v, target_pos), self._brake_throttle()
 
         # ── EVADING ───────────────────────────────────────────────────────────
         elif self.state == 'EVADING':
@@ -89,7 +109,7 @@ class Matador(BaseAgent):
             # Safety timeout — go back to WAITING if we can't reach the rear
             if self.ram_timer <= 0:
                 self.state = 'WAITING'
-                return 0.0, 0.0
+                return 0.0, self._brake_throttle()
 
             if opponent is not None:
                 rear_pos = self._flank_rear_pos(opponent)
@@ -121,21 +141,3 @@ class Matador(BaseAgent):
         offset_dir   = pygame.math.Vector2(math.cos(rad), math.sin(rad))
 
         return opponent.pos + offset_dir * (opponent.radius + VEHICLE_RADIUS + 8)
-
-    # ── Override to keep state machine in sync ────────────────────────────────
-
-    def get_steer_throttle(self, opponent, obstacles: list, dt: float) -> None:
-        v = self.vehicle
-        is_visible, target_pos = v.update_memory(opponent, obstacles, dt)
-
-        if v.in_search_mode:
-            steer, throttle = self.on_search_mode(dt)
-        else:
-            steer, throttle = self.compute(target_pos, opponent, dt, is_visible)
-
-        avoid = v.get_avoidance_steer(obstacles)
-        if abs(avoid) > 0.12:
-            steer = clamp(steer + avoid * AVOIDANCE_WEIGHT, -1.0, 1.0)
-
-        v.steer    = clamp(steer,    -1.0, 1.0)
-        v.throttle = clamp(throttle, -1.0, 1.0)

@@ -98,6 +98,9 @@ class GameManager:
                 va.points += POINTS_DAMAGE
             if vb.health > 0:
                 vb.points += POINTS_DAMAGE
+            # Both were hit → both remember where from
+            va.register_hit(vb.pos)
+            vb.register_hit(va.pos)
 
         elif heading_dot >= 0.7:
             # ── Front-to-Rear ──────────────────────────────────────────────────
@@ -107,6 +110,7 @@ class GameManager:
                 attacker, victim = vb, va
             victim.health    -= DAMAGE_FTR
             attacker.points  += POINTS_DAMAGE
+            victim.register_hit(attacker.pos)
 
         else:
             # ── T-Bone (perpendicular) ─────────────────────────────────────────
@@ -116,6 +120,7 @@ class GameManager:
                 attacker, victim = vb, va
             victim.health    -= DAMAGE_TBONE
             attacker.points  += POINTS_DAMAGE
+            victim.register_hit(attacker.pos)
 
         # Clamp health (never go below 0 before respawn check in step())
         va.health = max(0.0, va.health)

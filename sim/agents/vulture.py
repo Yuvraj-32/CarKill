@@ -1,20 +1,19 @@
 """
 vulture.py  –  Personality: The Vulture
 
-Orbits opponent while healthy/fast. Attacks when the opponent is weak,
-immobilized, or fleeing. Uses vision/memory from base_agent pipeline.
+Opportunistic: it picks its behaviour from the health of the two vehicles.
+  • opponent has LESS health than the Vulture → it scavenges: acts as a Berserker
+  • opponent has equal or MORE health          → it stays safe: acts as a Survivor
 
-Two opportunistic reads on the opponent's own velocity, relative to us:
-  - Opponent moving AWAY (running) → it's not a threat right now and it's
-    an easy chase-down, so attack.
-  - Opponent moving IN FAST (charging) → it *is* a threat. Whether we hold
-    and clash or bail out now depends on our own health, not theirs — a
-    healthy Vulture can afford the trade, a wounded one can't.
+Both delegates share this Vulture's vehicle (and so its vision / hit-impact /
+memory state and wall-escape state), so switching between them mid-match is
+seamless.
 """
 
 from agents.base_agent import BaseAgent
 from agents.berserker import Berserker
 from agents.survivor import Survivor
+
 
 class Vulture(BaseAgent):
     NAME = 'Vulture'
@@ -22,27 +21,13 @@ class Vulture(BaseAgent):
     def __init__(self, vehicle):
         super().__init__(vehicle)
         self.berserker = Berserker(vehicle)
-        self.survivor = Survivor(vehicle)
+        self.survivor  = Survivor(vehicle)
 
     def get_steer_throttle(self, opponent, obstacles: list, dt: float) -> None:
         v = self.vehicle
-        if opponent is not None:
-            if opponent.health < v.health:
-                # Inherits Berserker personality
-                v.badge_text = 'Berserker'
-                self.berserker.stuck_timer = self.stuck_timer
-                self.berserker.reverse_timer = self.reverse_timer
-                self.berserker.get_steer_throttle(opponent, obstacles, dt)
-                self.stuck_timer = self.berserker.stuck_timer
-                self.reverse_timer = self.berserker.reverse_timer
-            else:
-                # Behaves as Survivor
-                v.badge_text = 'Survivor'
-                self.survivor.stuck_timer = self.stuck_timer
-                self.survivor.reverse_timer = self.reverse_timer
-                self.survivor.get_steer_throttle(opponent, obstacles, dt)
-                self.stuck_timer = self.survivor.stuck_timer
-                self.reverse_timer = self.survivor.reverse_timer
+        if opponent is not None and opponent.health < v.health:
+            v.badge_text = 'Berserker'
+            self.berserker.get_steer_throttle(opponent, obstacles, dt)
         else:
-            v.badge_text = None
-            super().get_steer_throttle(opponent, obstacles, dt)
+            v.badge_text = 'Survivor'
+            self.survivor.get_steer_throttle(opponent, obstacles, dt)

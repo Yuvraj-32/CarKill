@@ -5,7 +5,7 @@ Visual layers (back to front):
   1. Arena background + grid
   2. Obstacles
   3. Vision cones (translucent wedge per vehicle)
-  4. Debug lines (green=live, red=memory projection)
+  4. Debug lines (green=live, red=memory projection, yellow=hit location)
   5. Vehicles (shadow + body + heading arrow + health bar + label + state badge)
   6. HUD strip (bottom of window)
 """
@@ -112,8 +112,14 @@ class Renderer:
         if v.target_pos is None:
             return
 
-        # Green = live vision,  Red = memory projection
-        color = (200, 80, 60) if v.in_memory_mode else (55, 200, 80)
+        # Green = live vision,  Red = memory projection,
+        # Yellow = the spot an opponent's hit came from (hit-impact sense)
+        if v.in_hit_mode:
+            color = C_YELLOW
+        elif v.in_memory_mode:
+            color = (200, 80, 60)
+        else:
+            color = (55, 200, 80)
         start = (int(v.pos.x),        int(v.pos.y))
         end   = (int(v.target_pos.x), int(v.target_pos.y))
 
@@ -179,6 +185,9 @@ class Renderer:
 
         if v.in_search_mode:
             badge = self.font_sm.render('SEARCH', True, C_YELLOW)
+            scr.blit(badge, (cx - badge.get_width() // 2, y_offset))
+        elif v.in_hit_mode:
+            badge = self.font_sm.render(f'HIT {v.last_hit_side}', True, C_YELLOW)
             scr.blit(badge, (cx - badge.get_width() // 2, y_offset))
         elif v.in_memory_mode:
             badge = self.font_sm.render('MEMORY', True, (210, 120, 50))

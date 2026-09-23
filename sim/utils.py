@@ -61,6 +61,7 @@ ARENA_HEIGHT = 600
 HUD_HEIGHT   = 70
 WIN_WIDTH    = ARENA_WIDTH
 WIN_HEIGHT   = ARENA_HEIGHT + HUD_HEIGHT   # 670
+ARENA_CENTER = pygame.math.Vector2(ARENA_WIDTH / 2, ARENA_HEIGHT / 2)
 
 # ── Physics  (fixed 60 Hz timestep; all velocities in px / frame) ─────────────
 PHYSICS_FPS  = 60
@@ -79,10 +80,21 @@ VISION_CONE_LENGTH = 220     # px – visual rendering length only
 # ── Memory ─────────────────────────────────────────────────────────────────────
 MEMORY_DURATION = 3.0        # seconds of memory after leaving vision cone
 
+# ── Hit-impact sense ───────────────────────────────────────────────────────────
+HIT_MEMORY_DURATION = 2.5    # seconds an agent remembers where an opponent hit it from
+
 # ── Obstacle avoidance raycasts ────────────────────────────────────────────────
 AVOIDANCE_RAY_LENGTH = 90    # px
 AVOIDANCE_RAY_ANGLE  = 15    # degrees left / right of forward
 AVOIDANCE_WEIGHT     = 0.85  # blend weight of avoidance on top of personality steer
+AVOIDANCE_DEADZONE   = 0.12  # avoidance below this is ignored (avoids steering jitter)
+
+# ── Stuck recovery (jammed against a wall / box) ───────────────────────────────
+STUCK_MIN_THROTTLE = 0.5    # |throttle| must exceed this for "not moving" to count as jammed
+STUCK_SPEED        = 1.0    # px/frame – slower than this while pushing = jammed
+STUCK_TIME         = 0.6    # seconds jammed before the escape manoeuvre starts
+RECOVER_TIME       = 1.6    # seconds of escape: first half backs up, second half drives out
+SEARCH_WALL_LOOKAHEAD = 90  # px – while searching, a wall this close dead ahead → steer for open ground
 
 # ── Combat damage ──────────────────────────────────────────────────────────────
 DAMAGE_FTF         = 15      # Front-to-Front  – dealt to each vehicle
@@ -100,7 +112,10 @@ OBSTACLE_COUNT = 10
 
 # ── Personality tuning ─────────────────────────────────────────────────────────
 BERSERKER_BLIND_CHARGE_TIME = 2.5 # seconds to keep charging straight after losing memory, before wandering
-SURVIVOR_SAFE_DIST       = 200    # X  – distance Survivor tries to maintain
+SURVIVOR_SAFE_DIST       = 260    # X  – Survivor backs away (in reverse) when the opponent is closer
+SURVIVOR_REACT_TTC       = 2.5    # s  – ...or when the opponent would reach it this soon at their current closing speed
+SURVIVOR_MIN_CLOSING     = 0.3    # px/frame – closing slower than this doesn't count as a charge
+SURVIVOR_REAR_CLEAR      = 130    # px of free space needed behind it to keep reversing (room to turn later)
 SURVIVOR_SCAN_INTERVAL   = 1.5    # seconds between "check around" open-direction scans
 SURVIVOR_SCAN_RAYS       = 8      # rays cast in a full circle during a scan
 SURVIVOR_SCAN_RAY_LENGTH = 220    # px – scan ray length (longer than avoidance rays)
@@ -108,11 +123,7 @@ MATADOR_CHARGE_DIST      = 150    # Y  – dodge triggers when opponent within t
 MATADOR_CHARGE_SPEED     = 1.0    # px/frame  (≈ 60 px/s) – minimum charge speed
 MATADOR_EVASION_TIME     = 0.55   # seconds of hard-steer evasion
 MATADOR_MAX_FLANK_ANGLE  = 50     # degrees – max ram-approach offset at opponent's top speed
-VULTURE_ORBIT_DIST       = 250    # Z  – orbit radius while opponent is healthy
-VULTURE_HP_THRESHOLD     = 30     # % HP below which Vulture attacks
-VULTURE_SPEED_THRESHOLD  = 0.5    # px/frame below which Vulture attacks (immobilized/fleeing)
-VULTURE_CHARGE_SPEED     = 1.5    # px/frame closing speed above which opponent counts as "charging"
-VULTURE_SELF_SURVIVE_HP  = 50     # % HP – Vulture holds and clashes at/above this, flees below it
+MATADOR_BRAKE_SPEED      = 0.5    # px/frame – Matador brakes on sighting until slower than this
 RANDOM_SWITCH_INTERVAL   = 1.5    # W seconds between Random re-rolls
 
 # ── Colours ────────────────────────────────────────────────────────────────────
@@ -187,6 +198,34 @@ def ray_vs_rect(origin: pygame.math.Vector2,
     if t_exit < 0 or t_enter > t_exit or t_enter > max_dist:
         return False, max_dist
     return True, max(0.0, t_enter)
+
+
+def ray_clearance(origin: pygame.math.Vector2,
+                  direction: pygame.math.Vector2,
+                  max_dist: float,
+                  obstacles: list,
+                  margin: float = VEHICLE_RADIUS) -> float:
+    """
+    Free distance along a unit-length *direction* from *origin*, capped at
+    *max_dist* and limited by BOTH the obstacle boxes and the arena walls
+    (a vehicle centre can't get closer than *margin* to a wall).
+    """
+    dist = max_dist
+
+    # Arena walls
+    for d, o, hi in ((direction.x, origin.x, ARENA_WIDTH),
+                     (direction.y, origin.y, ARENA_HEIGHT)):
+        if d > 1e-9:
+            dist = min(dist, (hi - margin - o) / d)
+        elif d < -1e-9:
+            dist = min(dist, (margin - o) / d)
+
+    # Obstacle boxes
+    for obs in obstacles:
+        hit, d = ray_vs_rect(origin, direction, dist, obs.rect)
+        if hit and d < dist:
+            dist = d
+    return max(0.0, dist)
 
 
 def segment_hits_rect(a: pygame.math.Vector2,

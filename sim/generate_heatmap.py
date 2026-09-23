@@ -2,7 +2,7 @@
 generate_heatmap.py  –  Builds a win/loss heatmap from match_results.csv.
 
 Reads the round-robin tournament results (produced by main.py) and renders
-a 5x5 "Agent A vs Agent B" grid, colored by points margin (A - B), annotated
+a 6x6 "Agent A vs Agent B" grid, colored by points margin (A - B), annotated
 with the raw score. Run after a tournament:
 
     python generate_heatmap.py
@@ -15,7 +15,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import numpy as np
 
-AGENT_ORDER = ['Berserker', 'Survivor', 'Matador', 'Vulture', 'Random']
+AGENT_ORDER = ['Berserker', 'Survivor', 'Matador', 'Vulture', 'Random', 'Joker']
 
 
 def build_matrix(df: pd.DataFrame):
@@ -36,10 +36,10 @@ def build_matrix(df: pd.DataFrame):
 
 def plot_heatmap(margin: np.ndarray, label: np.ndarray, output_path: str) -> None:
     n = len(AGENT_ORDER)
-    fig, ax = plt.subplots(figsize=(8, 7))
+    fig, ax = plt.subplots(figsize=(9, 8))
 
     vmax = np.nanmax(np.abs(margin)) if not np.all(np.isnan(margin)) else 1
-    im = ax.imshow(margin, cmap='RdBu', vmin=-vmax, vmax=vmax)
+    im = ax.imshow(margin, cmap='RdBu_r', vmin=-vmax, vmax=vmax)
 
     ax.set_xticks(range(n))
     ax.set_yticks(range(n))

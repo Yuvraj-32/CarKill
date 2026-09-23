@@ -2,11 +2,14 @@
 main.py  –  Entry point for the Vehicle Combat Agent Simulation.
 
 Usage:
-    python main.py                    # Full 20-match round-robin tournament
-    python main.py --match BER VUL   # Single match (Berserker vs Vulture)
-    python main.py --speed 10        # Default speed multiplier (1 | 2 | 10)
+    python main.py                       # Full 30-match round-robin tournament (rendered)
+    python main.py --headless            # Same tournament with no window, as fast as possible
+    python main.py --match BER VUL       # Single match (Berserker vs Vulture)
+    python main.py --speed 10            # Default speed multiplier (1 | 2 | 10)
 
-Keyboard controls during any match:
+Agent codes: BER SUR MAT VUL RND JOK
+
+Keyboard controls during any rendered match:
     [1]   1× speed
     [2]   2× speed
     [0]  10× speed
@@ -55,13 +58,19 @@ AGENT_REGISTRY = {
 
 # ── Single match ───────────────────────────────────────────────────────────────
 
-def run_match(AgentA_cls, AgentB_cls, screen: pygame.Surface,
+def run_match(AgentA_cls, AgentB_cls, screen,
               obstacles: list,
               default_speed: int = 1,
-              match_num: int = 0, total_matches: int = 0) -> dict:
+              match_num: int = 0, total_matches: int = 0,
+              headless: bool = False) -> dict:
     """
     Run one 2-minute match between AgentA and AgentB.
     Returns a results dict with keys: points_a, points_b, deaths_a, deaths_b, winner.
+
+    headless=True: no window, no renderer, no real-time pacing — the same fixed
+    60 Hz physics steps run back-to-back as fast as Python can execute them
+    (`screen` may be None). This is separate from the 10x spectator speed,
+    which is still rendered and paced.
     """
     # Spawn on opposite sides, facing each other
     va = Vehicle(AgentA_cls.NAME, AGENT_COLOURS[AgentA_cls.NAME],
@@ -74,6 +83,14 @@ def run_match(AgentA_cls, AgentB_cls, screen: pygame.Surface,
     agent_a  = AgentA_cls(va)
     agent_b  = AgentB_cls(vb)
     gm       = GameManager(va, vb, obstacles)
+
+    if headless:
+        while not gm.is_over():
+            agent_a.get_steer_throttle(vb, obstacles, DT)
+            agent_b.get_steer_throttle(va, obstacles, DT)
+            gm.step(DT)
+        return gm.get_results()
+
     ren      = Renderer(screen, obstacles)
     clock    = pygame.time.Clock()
     speed    = default_speed
@@ -108,10 +125,11 @@ def run_match(AgentA_cls, AgentB_cls, screen: pygame.Surface,
 
 # ── Full tournament ────────────────────────────────────────────────────────────
 
-def run_tournament(screen: pygame.Surface, obstacles: list, default_speed: int = 1) -> None:
+def run_tournament(screen, obstacles: list, default_speed: int = 1,
+                   headless: bool = False) -> None:
     """
     Run all 30 directed round-robin matches (6 agents × 5 opponents).
-    Appends results to match_results.csv.
+    Writes the results to match_results.csv.
     """
     matchups = [(A, B) for A in ALL_AGENTS for B in ALL_AGENTS if A is not B]
     total    = len(matchups)   # 30
@@ -123,7 +141,7 @@ def run_tournament(screen: pygame.Surface, obstacles: list, default_speed: int =
         print(label, end='  ', flush=True)
 
         result = run_match(AgentA, AgentB, screen, obstacles, default_speed,
-                           match_num=i, total_matches=total)
+                           match_num=i, total_matches=total, headless=headless)
 
         data_logger.record_match(
             matchup_id = f"{AgentA.NAME} vs {AgentB.NAME}",
@@ -143,9 +161,10 @@ def run_tournament(screen: pygame.Surface, obstacles: list, default_speed: int =
     # Print summary table
     _print_summary(df)
 
-    # Show on-screen results
-    ren = Renderer(screen, [])
-    ren.draw_results_screen(df)
+    # Show on-screen results (skipped when running headless)
+    if not headless:
+        ren = Renderer(screen, [])
+        ren.draw_results_screen(df)
 
 
 def _print_header(total: int) -> None:
@@ -187,12 +206,20 @@ def main() -> None:
     parser.add_argument(
         '--match', nargs=2, metavar=('A', 'B'),
         help='Run a single match, e.g. --match BER VUL  '
-             '(codes: BER SUR MAT VUL RND)')
+             '(codes: BER SUR MAT VUL RND JOK)')
+    parser.add_argument(
+        '--headless', action='store_true',
+        help='No window and no real-time pacing: run matches as fast as possible '
+             '(--speed is ignored)')
     args = parser.parse_args()
 
+    if args.headless:
+        os.environ['SDL_VIDEODRIVER'] = 'dummy'   # must be set before pygame.init()
     pygame.init()
-    screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
-    pygame.display.set_caption('Vehikill – Agent Combat Simulation')
+    screen = None
+    if not args.headless:
+        screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
+        pygame.display.set_caption('Vehikill – Agent Combat Simulation')
 
     import random
     
@@ -213,7 +240,7 @@ def main() -> None:
         print(f'\nRunning single match: {AgentA.NAME} vs {AgentB.NAME}\n')
 
         result = run_match(AgentA, AgentB, screen, obstacles, args.speed,
-                           match_num=1, total_matches=1)
+                           match_num=1, total_matches=1, headless=args.headless)
         data_logger.record_match(
             matchup_id = f"{AgentA.NAME} vs {AgentB.NAME}",
             points_a   = result['points_a'],
@@ -225,7 +252,7 @@ def main() -> None:
         df = data_logger.save('match_results.csv')
         print(df.to_string(index=False))
     else:
-        run_tournament(screen, obstacles, args.speed)
+        run_tournament(screen, obstacles, args.speed, headless=args.headless)
 
     pygame.quit()
 

@@ -1,6 +1,6 @@
 """
-vehicle.py  –  Vehicle class: physics, vision cone, 3-second memory, wander,
-               obstacle avoidance.
+vehicle.py  –  Vehicle class: physics, vision cone, 3-second memory, hit-impact
+               sense, wander, obstacle avoidance.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import pygame
 from utils import (
     ARENA_WIDTH, ARENA_HEIGHT, DT,
     VEHICLE_RADIUS, MAX_SPEED, ACCELERATION, DRAG, TURN_RATE,
-    VISION_HALF_ANGLE, MEMORY_DURATION,
+    VISION_HALF_ANGLE, MEMORY_DURATION, HIT_MEMORY_DURATION,
     AVOIDANCE_RAY_LENGTH, AVOIDANCE_RAY_ANGLE,
     clamp, ray_vs_rect, segment_hits_rect, resolve_circle_rect,
 )
@@ -54,7 +54,18 @@ class Vehicle:
         self.wander_time    = 0.0
 
         # ── Collision cooldown ────────────────────────────────────────────────
-        self.collision_cooldown = 0.0
+        self.collision_cooldown = 0.0    # vehicle-vs-vehicle damage
+
+        # ── Hit-impact sense: where did the opponent hit me from? ─────────────
+        self.in_hit_mode  = False
+        self.last_hit_pos: pygame.math.Vector2 | None = None
+        self.last_hit_timer = 0.0        # seconds of "I was just hit" left
+        self.last_hit_side: str | None = None   # FRONT / REAR / LEFT / RIGHT
+
+        # ── Stuck recovery (state lives here so agents that delegate to each
+        #    other, e.g. Vulture/Joker, share one escape state) ────────────────
+        self.stuck_timer   = 0.0
+        self.recover_timer = 0.0
 
     # ── Computed properties ────────────────────────────────────────────────────
 
@@ -93,14 +104,47 @@ class Vehicle:
                 return False
         return True
 
+    # ── Hit-impact sense ───────────────────────────────────────────────────────
+
+    def register_hit(self, from_pos: pygame.math.Vector2) -> None:
+        """
+        Called by the GameManager when an opponent damages this vehicle.
+        Remembers WHERE the hit came from (and which side of the vehicle took
+        it) so the agent can turn to face that spot and fight back or defend.
+        """
+        self.last_hit_pos   = pygame.math.Vector2(from_pos)
+        self.last_hit_timer = HIT_MEMORY_DURATION
+
+        rel = from_pos - self.pos
+        if rel.length_squared() < 1e-6:
+            self.last_hit_side = 'FRONT'
+            return
+        ang = (math.degrees(math.atan2(rel.y, rel.x)) - self.heading + 180.0) % 360.0 - 180.0
+        if   abs(ang) <= 45:  self.last_hit_side = 'FRONT'
+        elif abs(ang) >= 135: self.last_hit_side = 'REAR'
+        elif ang > 0:         self.last_hit_side = 'RIGHT'   # clockwise = right in screen coords
+        else:                 self.last_hit_side = 'LEFT'
+
+    def clear_tracking(self) -> None:
+        """Forget the opponent entirely (used after a wall escape → re-search)."""
+        self.kalman_tracker = None
+        self.memory_timer   = 0.0
+        self.memory_elapsed = 0.0
+        self.in_memory_mode = False
+        self.in_hit_mode    = False
+        self.last_hit_timer = 0.0
+        self.target_pos     = None
+
     # ── 3-second memory (Kalman Filter) ────────────────────────────────────────
 
     def update_memory(self, opponent: 'Vehicle',
                       obstacles: list, dt: float):
         """
-        Updates vision state using a Kalman Filter for tracking.
-        When visible, the filter is updated with live coordinates.
-        When blinded, the filter predicts the opponent's movement for up to
+        Updates vision state. Priority: live sight > "just got hit" > memory > search.
+        When visible, the Kalman filter is updated with live coordinates.
+        If not visible but the opponent hit us from outside our cone within the
+        last HIT_MEMORY_DURATION seconds, the target is the hit location.
+        Otherwise the filter predicts the opponent's movement for up to
         MEMORY_DURATION seconds before falling back to search mode.
         """
         from utils import KalmanTracker
@@ -115,11 +159,26 @@ class Vehicle:
                 self.kalman_tracker.update(opponent.pos.x, opponent.pos.y)
 
             self.in_memory_mode  = False
+            self.in_hit_mode     = False
             self.in_search_mode  = False
             self.memory_timer    = MEMORY_DURATION
             self.memory_elapsed  = 0.0
+            self.last_hit_timer  = 0.0    # opponent sighted again → hit sense consumed
             self.target_pos      = pygame.math.Vector2(self.kalman_tracker.x[0,0], self.kalman_tracker.x[1,0])
             return True, self.target_pos
+
+        # Not visible, but hit recently from outside the cone → look where it came from.
+        # This is fresher than any memory track, so it replaces it.
+        if self.last_hit_timer > 0 and self.last_hit_pos is not None:
+            self.in_hit_mode     = True
+            self.in_memory_mode  = False
+            self.in_search_mode  = False
+            self.kalman_tracker  = None
+            self.memory_timer    = 0.0
+            self.memory_elapsed  = 0.0
+            self.target_pos      = pygame.math.Vector2(self.last_hit_pos)
+            return False, self.target_pos
+        self.in_hit_mode = False
 
         # Not visible → fall back to memory, if any is left
         if self.kalman_tracker is not None and self.memory_timer > 0:
@@ -210,7 +269,7 @@ class Vehicle:
         new_pos.x = clamp(new_pos.x, self.radius, ARENA_WIDTH  - self.radius)
         new_pos.y = clamp(new_pos.y, self.radius, ARENA_HEIGHT - self.radius)
 
-        # 7. Obstacle push-out
+        # 7. Obstacle push-out (boxes are solid but cost no health)
         for obs in obstacles:
             new_pos = resolve_circle_rect(new_pos, self.radius, obs.rect)
 
@@ -221,9 +280,11 @@ class Vehicle:
 
         self.pos = new_pos
 
-        # 9. Tick collision cooldown
+        # 9. Tick timers
         if self.collision_cooldown > 0:
             self.collision_cooldown -= dt
+        if self.last_hit_timer > 0:
+            self.last_hit_timer -= dt
 
     # ── Respawn ───────────────────────────────────────────────────────────────
 
@@ -248,11 +309,11 @@ class Vehicle:
         self.heading            = float(random.uniform(0, 360))
         self.health             = 100.0
         self.collision_cooldown = 1.2
+        self.stuck_timer       = 0.0
+        self.recover_timer      = 0.0
+        self.last_hit_pos       = None
+        self.last_hit_side      = None
 
         # Clear memory — agent re-acquires opponent naturally
-        self.kalman_tracker  = None
-        self.memory_timer    = 0.0
-        self.memory_elapsed  = 0.0
-        self.in_memory_mode  = False
+        self.clear_tracking()
         self.in_search_mode  = True
-        self.target_pos      = None

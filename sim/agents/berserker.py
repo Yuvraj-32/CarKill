@@ -1,9 +1,11 @@
 """
 berserker.py  –  Personality: The Berserker
 
-Charges at full throttle using predictive aim-lock. Brute force, never
-evades. Doesn't care whether the opponent is alive or dead — it always
-just chases the opponent object's current/projected position.
+Steers straight at the target at full throttle. Brute force, never evades.
+The target is whatever the vision pipeline hands it: the opponent's live
+position, the spot the opponent hit it from (hit-impact sense — it turns
+around and charges back at whoever just rammed it), or the projected
+memory position.
 
 When memory finally runs out (opponent lost for MEMORY_DURATION seconds),
 it doesn't immediately fall back to the shared wander like every other
@@ -11,12 +13,12 @@ agent: for BERSERKER_BLIND_CHARGE_TIME seconds it keeps ramming full-throttle
 straight in the last direction it was chasing — a Berserker doesn't slow
 down to look around. That's also what makes it easy to bait into walls: it
 has no wall awareness, so a blind charge can drive it straight into a
-corner. After that window it does fall back to wandering, so a corner
-doesn't trap it forever — it just costs it several seconds of being stuck.
+corner. After that window it does fall back to wandering, and the shared
+wall-escape in BaseAgent gets it unstuck, so a corner doesn't trap it forever.
 """
 
 from agents.base_agent import BaseAgent
-from utils import steer_toward, MAX_SPEED, BERSERKER_BLIND_CHARGE_TIME
+from utils import steer_toward, BERSERKER_BLIND_CHARGE_TIME
 
 
 class Berserker(BaseAgent):
@@ -46,14 +48,5 @@ class Berserker(BaseAgent):
                 is_visible: bool) -> tuple[float, float]:
         self._was_searching = False
 
-        v    = self.vehicle
-        dist = (target_pos - v.pos).length()
-
-        # Predictive aim-lock: steer toward where opponent WILL be
-        if dist > 0.01 and opponent is not None and is_visible:
-            frames_to_reach = dist / max(MAX_SPEED, 0.1)
-            aim_pos = target_pos + opponent.vel * frames_to_reach
-        else:
-            aim_pos = target_pos   # memory-mode: use projected position as-is
-
-        return steer_toward(v, aim_pos), 1.0
+        # Direct aim: steer at the target's coordinates, throttle 100%.
+        return steer_toward(self.vehicle, target_pos), 1.0
