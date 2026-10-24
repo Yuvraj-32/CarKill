@@ -2,10 +2,17 @@
 vehikill_env.py — Gymnasium environment for training a single combat agent
 against an opponent, 1v1, in the Vehikill arena.
 
-STATUS: constructor + reset() only, by design.
-  - step()   is intentionally NOT implemented yet — waiting on the reward
-    design to be finalized before writing it. Calling it raises
-    NotImplementedError on purpose.
+STATUS: constructor, reset(), and step() are implemented. render() is not.
+  - step() implements the reward structure confirmed from
+    Vehikill_Reward_Structure_V2.docx for all four defined personalities:
+    'berserker', 'survivor', 'matador', 'vulture'. Several OPEN ITEMs from
+    that doc (the wall-hit event/penalty, the definition of "opponent is
+    hunting me" for Survivor's blind-side bonus, Matador's
+    timing_score/angle_score formulas, and Vulture's kill-efficiency bonus
+    for kills taking more than 5 hits) don't exist in the sim/doc yet
+    either, so this file implements its own reasonable placeholder for
+    each — every one is called out explicitly in a comment/docstring at
+    its definition in constants.py and here, not silently assumed.
   - render() is intentionally NOT implemented yet — comes after step().
   - No RL algorithm is assumed anywhere in this file (no PPO-specific
     shapes/behaviour) — algorithm choice is still open.
@@ -39,7 +46,28 @@ from constants import (
     DAMAGE_FTF, DAMAGE_FTR, DAMAGE_TBONE, POINTS_DAMAGE, COLLISION_COOLDOWN,
     MATCH_DURATION, WIN_BONUS, OBSTACLE_COUNT, OBSTACLE_EDGE_MARGIN,
     FIXED_OBSTACLE_SEED,
+    REWARD_DAMAGE_DEALT_PER_HP, REWARD_DAMAGE_TAKEN_PER_HP, REWARD_BOX_HIT,
+    REWARD_KILL_GLOBAL, REWARD_DEATH_GLOBAL,
+    REWARD_WALL_HIT_MIN, REWARD_WALL_HIT_MAX, REWARD_WALL_HIT_COOLDOWN,
+    BERSERKER_KILL_BONUS, BERSERKER_DEATH_BONUS,
+    BERSERKER_DAMAGE_DEALT_BONUS_PER_HP, BERSERKER_DAMAGE_TAKEN_MULTIPLIER,
+    BERSERKER_OUT_OF_SIGHT_PER_TICK,
+    SURVIVOR_KILL_BONUS, SURVIVOR_DEATH_BONUS,
+    SURVIVOR_DAMAGE_DEALT_BONUS_PER_HP, SURVIVOR_DAMAGE_TAKEN_BONUS_PER_HP,
+    SURVIVOR_BLIND_SIDE_PER_TICK, SURVIVOR_BLIND_SIDE_MIN_DIST,
+    SURVIVOR_MOVE_BEHIND_PER_5PX, SURVIVOR_ALIVE_UNDAMAGED_PER_TICK,
+    SURVIVOR_HUNTING_MIN_CLOSING_SPEED,
+    MATADOR_DODGE_TRIGGER_RADIUS, MATADOR_DODGE_MIN_MISS_DIST,
+    MATADOR_DODGE_WINDOW_MIN, MATADOR_DODGE_WINDOW_MAX, MATADOR_DODGE_TIME_TAPER,
+    MATADOR_DODGE_MIN_DISPLACEMENT, MATADOR_DODGE_BASE_REWARD,
+    MATADOR_PERFECT_DODGE_TIMING_MIN, MATADOR_PERFECT_DODGE_ANGLE_MIN,
+    MATADOR_PERFECT_DODGE_BONUS, MATADOR_HIT_DURING_PASS_BONUS_PER_HP,
+    MATADOR_COUNTER_HIT_WINDOW, MATADOR_COUNTER_HIT_BONUS,
+    VULTURE_DEATH_BONUS, VULTURE_DAMAGE_TAKEN_MULTIPLIER,
+    VULTURE_KILL_EFFICIENCY_BONUS,
 )
+
+_REWARD_PROFILES = ('berserker', 'survivor', 'matador', 'vulture')
 
 # ── Observation layout (documented here, built by _build_observation) ──────
 # Every field is normalized into roughly [-1, 1] (a few are [0, 1], which
@@ -94,13 +122,24 @@ class VehikillEnv(gym.Env):
 
     Parameters
     ----------
+    reward_profile : str
+        Which personality's reward shaping step() applies — one of
+        'berserker', 'survivor', 'matador', or 'vulture' (see constants.py).
+        Required, no default: silently training against the wrong
+        personality's reward function would be a much worse bug
+        than a slightly less convenient constructor.
     obstacle_count : int
         Number of obstacle boxes generated each episode. Must be >= 0.
     opponent_controller : callable | None
-        Optional callable(observation_for_opponent) -> (steer, throttle),
-        intended to drive the opposing vehicle once step() is implemented.
-        Not used by reset(); accepted now purely so the constructor's
-        signature won't need to change later when step() is added.
+        Optional callable(env) -> (steer, throttle), called once per step()
+        to drive the opposing vehicle — `env` is this VehikillEnv instance
+        itself (not a built observation), so an external controller can
+        read whatever raw state it needs (env.agent_pos, env.opp_pos, etc.)
+        directly. If None, the opponent simply doesn't move (steer=0,
+        throttle=0). This environment deliberately does NOT import sim/'s
+        hand-coded personalities (project decision: no reuse of existing
+        code), so real opponent behaviour must be supplied externally
+        through this callable rather than being hardcoded in this file.
     render_mode : str | None
         Accepted for Gymnasium API compatibility. render() isn't
         implemented yet, so only None is currently a valid value.
@@ -109,6 +148,7 @@ class VehikillEnv(gym.Env):
     metadata = {"render_modes": []}   # no render modes until render() exists
 
     def __init__(self,
+                reward_profile: str,
                 obstacle_count: int = OBSTACLE_COUNT,
                 opponent_controller=None,
                 render_mode: str | None = None):
@@ -119,10 +159,17 @@ class VehikillEnv(gym.Env):
             raise NotImplementedError(
                 "render() is not implemented yet — pass render_mode=None for now."
             )
+        if reward_profile not in _REWARD_PROFILES:
+            raise ValueError(
+                f"reward_profile must be one of {_REWARD_PROFILES} — got "
+                f"{reward_profile!r}. Matador/Vulture reward shaping isn't "
+                f"defined yet."
+            )
         assert obstacle_count >= 0, "obstacle_count cannot be negative"
         assert opponent_controller is None or callable(opponent_controller), \
             "opponent_controller must be a callable or None"
 
+        self.reward_profile = reward_profile
         self.obstacle_count = obstacle_count
         self.opponent_controller = opponent_controller
         self.render_mode = render_mode
@@ -176,8 +223,46 @@ class VehikillEnv(gym.Env):
         self.memory_timer = 0.0
         self.last_known_opp_pos = None
         self.last_known_opp_vel = None
+        self.last_hit_pos = None       # np.ndarray or None
         self.last_hit_side = None     # one of _HIT_SIDES
         self.last_hit_timer = 0.0
+
+        # ── step()-only bookkeeping (unused by reset() beyond zeroing them) ──
+        # Collision cooldowns: mirrors sim/'s rule that damage only applies
+        # once BOTH vehicles are off cooldown, so one sustained overlap
+        # doesn't deal damage every single tick.
+        self.agent_collision_cooldown = 0.0
+        self.opp_collision_cooldown   = 0.0
+        # Wall-hit cooldown: same idea, for the wall penalty (an open item —
+        # sim doesn't have a wall-hit event yet; see constants.py).
+        self.agent_wall_cooldown = 0.0
+        # Survivor-only: tracks whether the agent has ever taken damage this
+        # episode (its "alive and undamaged" bonus stops forever once it has),
+        # and last tick's "how far behind the opponent" distance, needed to
+        # reward *increasing* that distance rather than just its current value.
+        self.agent_ever_damaged = False
+        self.prev_behind_dist = 0.0
+
+        # Matador-only: dodge state machine (see _update_matador_dodge).
+        # matador_armed = a collision-course threat is currently being
+        # evaluated for a dodge; the rest only matter while armed, except
+        # clean_dodge_timer, which outlives the dodge itself (counter-hit window).
+        self.matador_armed              = False
+        self.matador_arm_time_to_impact = 0.0    # seconds, fixed at the moment of arming
+        self.matador_arm_agent_pos      = None   # agent position snapshot at arm-time
+        self.matador_arm_opp_vel        = None   # opponent velocity snapshot at arm-time ("charge direction")
+        self.matador_elapsed_since_arm  = 0.0
+        self.matador_min_dist_since_arm = 0.0
+        self.matador_hit_during_pass    = False
+        self.matador_clean_dodge_timer  = 0.0    # seconds left in the counter-hit window
+
+        # Vulture-only: number of separate times the agent has landed damage
+        # on the opponent so far THIS episode — looked up in
+        # VULTURE_KILL_EFFICIENCY_BONUS when the opponent dies, to reward a
+        # fast (few-hit) kill more than a long grind. No respawns happen
+        # within an episode (see the env's termination design), so "this
+        # episode" and "since the opponent's current life" are the same thing.
+        self.vulture_hit_count = 0
 
     # ── Obstacle generation (fresh implementation) ──────────────────────────
 
@@ -434,6 +519,425 @@ class VehikillEnv(gym.Env):
         assert obs.shape == self.observation_space.shape
         return obs
 
+    # ── Vision / memory / hit-sense tracking (fresh implementation) ─────────
+
+    def _update_tracking(self, dt: float) -> None:
+        """
+        Updates self.vis_state / memory_timer / last_known_opp_* /
+        last_hit_timer for one tick, in priority order: live sight > recent
+        hit > memory projection > search. Mirrors sim/vehicle.py's
+        update_memory() + the hit-timer decay in its physics_step(), written
+        fresh here. Shared by reset() (dt=0.0, establishes the first-frame
+        state) and step() (dt=DT) so the two can never drift apart.
+        """
+        # Hit-timer decays unconditionally every tick, same as sim's
+        # physics_step (separate from the vis_state branch below).
+        if self.last_hit_timer > 0:
+            self.last_hit_timer = max(0.0, self.last_hit_timer - dt)
+
+        visible = self._can_see(self.agent_pos, self.agent_heading, self.opp_pos)
+
+        if visible:
+            self.vis_state = 'VISIBLE'
+            self.memory_timer = MEMORY_DURATION
+            self.last_known_opp_pos = self.opp_pos.copy()
+            self.last_known_opp_vel = self.opp_vel.copy()
+            self.last_hit_timer = 0.0   # sighted again -> hit sense consumed
+            return
+
+        if self.last_hit_timer > 0 and self.last_hit_side is not None:
+            self.vis_state = 'HIT'
+            return
+
+        if self.last_known_opp_pos is not None and self.memory_timer > 0:
+            self.vis_state = 'MEMORY'
+            self.memory_timer = max(0.0, self.memory_timer - dt)
+            return
+
+        # Memory exhausted (or opponent never seen) -> search mode.
+        self.vis_state = 'SEARCH'
+        self.memory_timer = 0.0
+        self.last_known_opp_pos = None
+        self.last_known_opp_vel = None
+
+    def _register_hit(self, from_pos: np.ndarray) -> None:
+        """
+        Called when the agent takes damage: remembers WHERE the hit came
+        from and which side of the vehicle took it (FRONT/REAR/LEFT/RIGHT),
+        mirroring sim/vehicle.py's register_hit().
+        """
+        self.last_hit_pos = np.array(from_pos, dtype=np.float32)
+        self.last_hit_timer = HIT_MEMORY_DURATION
+
+        rel = self.last_hit_pos - self.agent_pos
+        if float(np.linalg.norm(rel)) < 1e-6:
+            self.last_hit_side = 'FRONT'
+            return
+        ang = math.degrees(math.atan2(rel[1], rel[0])) - self.agent_heading
+        ang = (ang + 180.0) % 360.0 - 180.0
+        if abs(ang) <= 45:
+            self.last_hit_side = 'FRONT'
+        elif abs(ang) >= 135:
+            self.last_hit_side = 'REAR'
+        elif ang > 0:
+            self.last_hit_side = 'RIGHT'   # clockwise = right in screen coords
+        else:
+            self.last_hit_side = 'LEFT'
+
+    # ── Physics (fresh implementation) ──────────────────────────────────────
+
+    def _resolve_circle_rect(self, pos: np.ndarray, radius: float,
+                             rect: tuple) -> np.ndarray:
+        """
+        If a circle (pos, radius) overlaps `rect`, pushes pos out along the
+        axis of minimum penetration. Returns pos unchanged (a copy) if there
+        is no overlap.
+        """
+        rx, ry, rw, rh = rect
+        exp_l, exp_t = rx - radius, ry - radius
+        exp_r, exp_b = rx + rw + radius, ry + rh + radius
+
+        if not (exp_l <= pos[0] <= exp_r and exp_t <= pos[1] <= exp_b):
+            return pos.copy()
+
+        pen_l = pos[0] - exp_l
+        pen_r = exp_r - pos[0]
+        pen_t = pos[1] - exp_t
+        pen_b = exp_b - pos[1]
+
+        result = pos.copy()
+        m = min(pen_l, pen_r, pen_t, pen_b)
+        if   m == pen_l: result[0] = exp_l
+        elif m == pen_r: result[0] = exp_r
+        elif m == pen_t: result[1] = exp_t
+        else:             result[1] = exp_b
+        return result
+
+    def _step_vehicle_physics(self, pos: np.ndarray, vel: np.ndarray,
+                              heading: float, steer: float, throttle: float):
+        """
+        Advances one vehicle by one physics tick (rotation, thrust, drag,
+        speed clamp, arena/obstacle collision). Fresh reimplementation of
+        sim/vehicle.py's physics_step(), operating on plain NumPy arrays.
+
+        Returns:
+            (new_pos, new_vel, new_heading, hit_wall, hit_box, wall_impact_speed)
+            wall_impact_speed is how much of the proposed movement the wall
+            clamp alone cancelled (box pushes are reported separately via
+            hit_box, not included in this magnitude) — used to scale the
+            wall-hit reward penalty by how hard the impact was.
+        """
+        assert -1.0 <= steer <= 1.0 and -1.0 <= throttle <= 1.0, \
+            "steer/throttle must already be clipped to [-1, 1] before this call"
+
+        heading = (heading + steer * TURN_RATE) % 360.0
+        rad = math.radians(heading)
+        fwd = np.array([math.cos(rad), math.sin(rad)], dtype=np.float32)
+
+        vel = vel + fwd * throttle * ACCELERATION
+        vel = vel * DRAG
+        speed = float(np.linalg.norm(vel))
+        if speed > MAX_SPEED:
+            vel = vel / speed * MAX_SPEED
+
+        proposed = pos + vel
+        clamped = np.array([
+            np.clip(proposed[0], VEHICLE_RADIUS, ARENA_WIDTH  - VEHICLE_RADIUS),
+            np.clip(proposed[1], VEHICLE_RADIUS, ARENA_HEIGHT - VEHICLE_RADIUS),
+        ], dtype=np.float32)
+        delta_wall = clamped - proposed
+        hit_wall = bool(np.linalg.norm(delta_wall) > 1e-6)
+
+        pushed = clamped
+        hit_box = False
+        for obs in self.obstacles:
+            new_pushed = self._resolve_circle_rect(pushed, VEHICLE_RADIUS, obs)
+            if not np.allclose(new_pushed, pushed, atol=1e-6):
+                hit_box = True
+            pushed = new_pushed
+
+        # Velocity damping if wall/obstacle blocked movement (combined delta,
+        # matching sim's single combined check against the pre-clamp proposal).
+        delta_total = pushed - proposed
+        if abs(delta_total[0]) > 0.5: vel[0] *= -0.25
+        if abs(delta_total[1]) > 0.5: vel[1] *= -0.25
+
+        wall_impact_speed = float(np.linalg.norm(delta_wall))
+        assert wall_impact_speed >= 0.0
+        return pushed, vel, heading, hit_wall, hit_box, wall_impact_speed
+
+    # ── Combat (fresh implementation, mirrors sim/game_manager.py) ─────────
+
+    def _resolve_combat(self) -> dict:
+        """
+        Detects overlap between the two vehicle circles and applies damage,
+        using the same Front-to-Front / Front-to-Rear / T-Bone rules as
+        sim/game_manager.py's _check_combat(). Always separates/bounces
+        overlapping vehicles; only applies damage once both collision
+        cooldowns have expired.
+
+        Returns a dict: {agent_dealt_hp, agent_took_hp, collision_type,
+        hit_from_pos}. hit_from_pos is the opponent's position at the
+        moment of impact, set only when the agent took damage (feeds
+        _register_hit); collision_type is 'FTF' / 'FTR' / 'TBONE' / None.
+        """
+        result = {'agent_dealt_hp': 0.0, 'agent_took_hp': 0.0,
+                  'collision_type': None, 'hit_from_pos': None}
+
+        diff = self.opp_pos - self.agent_pos
+        dist = float(np.linalg.norm(diff))
+        radii_sum = 2 * VEHICLE_RADIUS
+        if dist >= radii_sum:
+            return result   # no overlap
+
+        # Physical separation always happens on overlap, regardless of cooldown.
+        n = diff / dist if dist > 0.01 else np.array([1.0, 0.0], dtype=np.float32)
+        overlap = radii_sum - dist
+        self.agent_pos = self.agent_pos - n * overlap * 0.55
+        self.opp_pos   = self.opp_pos   + n * overlap * 0.55
+
+        agent_n = float(np.dot(self.agent_vel, n))
+        opp_n   = float(np.dot(self.opp_vel, n))
+        if agent_n > 0:
+            self.agent_vel = self.agent_vel - n * agent_n * 1.2
+        if opp_n < 0:
+            self.opp_vel = self.opp_vel - n * opp_n * 1.2
+
+        if self.agent_collision_cooldown > 0 or self.opp_collision_cooldown > 0:
+            return result   # separated, but too soon to damage again
+
+        agent_fwd = np.array([math.cos(math.radians(self.agent_heading)),
+                              math.sin(math.radians(self.agent_heading))], dtype=np.float32)
+        opp_fwd   = np.array([math.cos(math.radians(self.opp_heading)),
+                              math.sin(math.radians(self.opp_heading))], dtype=np.float32)
+        heading_dot = float(np.dot(agent_fwd, opp_fwd))
+
+        impact_n = diff / dist if dist > 0.01 else np.array([1.0, 0.0], dtype=np.float32)
+        agent_align = float(np.dot(agent_fwd, impact_n))     # + = agent moving toward opponent
+        opp_align   = float(np.dot(opp_fwd, -impact_n))      # + = opponent moving toward agent
+
+        if heading_dot <= -0.7:
+            # Front-to-Front: both vehicles take damage.
+            self.agent_health -= DAMAGE_FTF
+            self.opp_health   -= DAMAGE_FTF
+            result['agent_dealt_hp'] = DAMAGE_FTF
+            result['agent_took_hp']  = DAMAGE_FTF
+            result['collision_type'] = 'FTF'
+            result['hit_from_pos']   = self.opp_pos.copy()
+        else:
+            collision_type = 'FTR' if heading_dot >= 0.7 else 'TBONE'
+            damage = DAMAGE_FTR if collision_type == 'FTR' else DAMAGE_TBONE
+            result['collision_type'] = collision_type
+            if agent_align >= opp_align:
+                # Agent is the attacker; opponent is the victim.
+                self.opp_health -= damage
+                result['agent_dealt_hp'] = damage
+            else:
+                # Opponent is the attacker; agent is the victim.
+                self.agent_health -= damage
+                result['agent_took_hp'] = damage
+                result['hit_from_pos'] = self.opp_pos.copy()
+
+        self.agent_health = float(np.clip(self.agent_health, 0.0, 100.0))
+        self.opp_health   = float(np.clip(self.opp_health,   0.0, 100.0))
+        self.agent_collision_cooldown = COLLISION_COOLDOWN
+        self.opp_collision_cooldown   = COLLISION_COOLDOWN
+
+        assert result['collision_type'] in ('FTF', 'FTR', 'TBONE')
+        return result
+
+    # ── Reward helpers (fresh implementation of the confirmed reward doc) ───
+
+    def _wall_penalty(self, impact_speed: float) -> float:
+        """
+        Scales the wall-hit penalty between REWARD_WALL_HIT_MIN (softest)
+        and REWARD_WALL_HIT_MAX (hardest) by how much of the vehicle's
+        movement the wall cancelled this tick, relative to MAX_SPEED.
+        """
+        severity = float(np.clip(impact_speed / MAX_SPEED, 0.0, 1.0))
+        penalty = REWARD_WALL_HIT_MIN + (REWARD_WALL_HIT_MAX - REWARD_WALL_HIT_MIN) * severity
+        assert REWARD_WALL_HIT_MAX <= penalty <= REWARD_WALL_HIT_MIN, \
+            "wall penalty escaped its configured [MAX, MIN] range"
+        return penalty
+
+    def _behind_distance(self) -> float:
+        """
+        Signed distance of the agent behind the opponent, measured along the
+        opponent's own rear direction: positive and large = directly behind
+        the opponent; near zero = at the opponent's side; negative = actually
+        in front of it. Used by Survivor's positional reward.
+        """
+        opp_rad = math.radians(self.opp_heading)
+        opp_fwd = np.array([math.cos(opp_rad), math.sin(opp_rad)], dtype=np.float32)
+        to_agent = self.agent_pos - self.opp_pos
+        return float(np.dot(to_agent, -opp_fwd))
+
+    def _survivor_positional_reward(self) -> float:
+        """
+        Survivor's three continuous positional bonuses for one tick: being
+        positioned in the opponent's blind side while being hunted, gaining
+        more distance behind the opponent while still tracking it, and
+        simply staying alive & undamaged. Only valid when reward_profile ==
+        'survivor'. Has side effects: updates self.prev_behind_dist (needed
+        to detect "increasing" distance next tick).
+
+        OPEN ITEM carried over from the reward doc: "opponent is hunting me"
+        has no formal definition yet. Placeholder used here: the opponent's
+        velocity has a meaningful closing-speed component toward the agent
+        (SURVIVOR_HUNTING_MIN_CLOSING_SPEED) — flagged for confirmation.
+        """
+        assert self.reward_profile == 'survivor'
+        reward = 0.0
+
+        # Named in both senses so each dot product below is unambiguous.
+        agent_to_opp = self.opp_pos - self.agent_pos
+        opp_to_agent = -agent_to_opp
+        dist = float(np.linalg.norm(agent_to_opp))
+
+        behind_dist = self._behind_distance()
+        agent_sees_opp = (self.vis_state == 'VISIBLE')
+        opp_sees_agent = self._can_see(self.opp_pos, self.opp_heading, self.agent_pos)
+
+        if dist > 1e-6:
+            closing_speed = float(np.dot(self.opp_vel, opp_to_agent / dist))
+        else:
+            closing_speed = 0.0
+        opponent_hunting = closing_speed > SURVIVOR_HUNTING_MIN_CLOSING_SPEED
+
+        # Blind-side positioning: agent sees the opponent, opponent can't see
+        # the agent, far enough away to matter, and only while being hunted.
+        if (agent_sees_opp and not opp_sees_agent and
+                dist >= SURVIVOR_BLIND_SIDE_MIN_DIST and opponent_hunting):
+            depth_score = float(np.clip(behind_dist / dist, 0.0, 1.0)) if dist > 1e-6 else 0.0
+            reward += SURVIVOR_BLIND_SIDE_PER_TICK * depth_score
+
+        # Gaining more "behind-ness" while still tracking the opponent.
+        if agent_sees_opp:
+            delta_behind = behind_dist - self.prev_behind_dist
+            if delta_behind > 0:
+                reward += (delta_behind / 5.0) * SURVIVOR_MOVE_BEHIND_PER_5PX
+        self.prev_behind_dist = behind_dist
+
+        # Staying alive & undamaged — stops forever once the agent has ever
+        # taken damage this episode (see self.agent_ever_damaged in step()).
+        if not self.agent_ever_damaged:
+            reward += SURVIVOR_ALIVE_UNDAMAGED_PER_TICK
+
+        return reward
+
+    def _matador_timing_score(self, time_to_impact: float) -> float:
+        """
+        1.0 anywhere inside the doc's own 0.6-0.8s "should start dodging
+        here" window; tapers linearly to 0.0 over MATADOR_DODGE_TIME_TAPER
+        seconds outside that window on either side. Confirmed default
+        (the doc gives the window but never a scoring formula) — see
+        constants.py.
+        """
+        if MATADOR_DODGE_WINDOW_MIN <= time_to_impact <= MATADOR_DODGE_WINDOW_MAX:
+            return 1.0
+        if time_to_impact < MATADOR_DODGE_WINDOW_MIN:
+            outside = MATADOR_DODGE_WINDOW_MIN - time_to_impact
+        else:
+            outside = time_to_impact - MATADOR_DODGE_WINDOW_MAX
+        return float(np.clip(1.0 - outside / MATADOR_DODGE_TIME_TAPER, 0.0, 1.0))
+
+    def _update_matador_dodge(self, dt: float) -> float:
+        """
+        Matador's dodge state machine. Only call when reward_profile ==
+        'matador'. Returns the dodge-success reward for this tick (almost
+        always 0.0 — nonzero only on the exact tick a dodge resolves).
+
+        Two phases:
+          1. Not armed: check whether the opponent just entered the 200px
+             trigger circle on a collision course — "would hit me if I
+             stayed still" is evaluated as the closest-approach distance of
+             the opponent's current straight-line velocity against the
+             agent's CURRENT (frozen) position. If that closest-approach
+             distance is within MATADOR_DODGE_MIN_MISS_DIST, arm: snapshot
+             the agent's position and the opponent's velocity ("charge
+             direction") as the scoring reference, and record the predicted
+             time-to-impact for the timing score.
+          2. Armed: track the running minimum actual distance each tick.
+             Resolves (scores and disarms) when any of: the agent was hit
+             this tick (self.matador_hit_during_pass, set by step() before
+             calling this), the distance has clearly started increasing
+             again past its minimum (the opponent has passed by), a safety
+             timeout past the predicted impact time, or the opponent left
+             the trigger radius entirely. These exact resolution triggers
+             aren't specified in the doc either — reasonable defaults,
+             documented here rather than silently assumed.
+        """
+        assert self.reward_profile == 'matador'
+
+        agent_to_opp = self.opp_pos - self.agent_pos
+        dist = float(np.linalg.norm(agent_to_opp))
+
+        if not self.matador_armed:
+            if dist <= MATADOR_DODGE_TRIGGER_RADIUS:
+                # "Would hit me if I stayed still": closest-approach distance
+                # of the opponent's current velocity against the agent's
+                # CURRENT, frozen position (relative velocity = opponent's
+                # velocity only, since the agent is hypothetically stationary).
+                # rel_pos MUST be opponent-relative-to-agent (not the other
+                # way around) — the sign here determines the sign of
+                # t_cpa_frames below, and getting it backwards silently
+                # makes an incoming threat compute as moving away.
+                rel_pos = agent_to_opp   # == self.opp_pos - self.agent_pos, already computed above
+                rel_vel = self.opp_vel
+                denom = float(np.dot(rel_vel, rel_vel))
+                if denom > 1e-9:
+                    t_cpa_frames = -float(np.dot(rel_pos, rel_vel)) / denom
+                    if t_cpa_frames > 0:
+                        closest = rel_pos + rel_vel * t_cpa_frames
+                        if float(np.linalg.norm(closest)) <= MATADOR_DODGE_MIN_MISS_DIST:
+                            self.matador_armed              = True
+                            self.matador_arm_time_to_impact = t_cpa_frames * DT
+                            self.matador_arm_agent_pos      = self.agent_pos.copy()
+                            self.matador_arm_opp_vel        = self.opp_vel.copy()
+                            self.matador_elapsed_since_arm  = 0.0
+                            self.matador_min_dist_since_arm = dist
+                            self.matador_hit_during_pass    = False
+            return 0.0   # arming itself is never rewarded
+
+        # Already armed: update tracking.
+        self.matador_elapsed_since_arm += dt
+        self.matador_min_dist_since_arm = min(self.matador_min_dist_since_arm, dist)
+
+        resolve = (
+            self.matador_hit_during_pass or
+            dist > self.matador_min_dist_since_arm + 10.0 or
+            self.matador_elapsed_since_arm > self.matador_arm_time_to_impact + 0.5 or
+            dist > MATADOR_DODGE_TRIGGER_RADIUS * 1.5
+        )
+        if not resolve:
+            return 0.0
+
+        reward = 0.0
+        if (not self.matador_hit_during_pass and
+                self.matador_min_dist_since_arm >= MATADOR_DODGE_MIN_MISS_DIST):
+            timing = self._matador_timing_score(self.matador_arm_time_to_impact)
+
+            escape_vec = self.agent_pos - self.matador_arm_agent_pos
+            disp = float(np.linalg.norm(escape_vec))
+            opp_speed_at_arm = float(np.linalg.norm(self.matador_arm_opp_vel))
+            if disp >= MATADOR_DODGE_MIN_DISPLACEMENT and opp_speed_at_arm > 1e-6:
+                escape_dir = escape_vec / disp
+                charge_dir = self.matador_arm_opp_vel / opp_speed_at_arm
+                angle = float(np.sqrt(max(0.0, 1.0 - np.dot(escape_dir, charge_dir) ** 2)))
+            else:
+                angle = 0.0   # no meaningful escape movement -> not really a dodge
+
+            assert 0.0 <= timing <= 1.0 and 0.0 <= angle <= 1.0
+            reward = MATADOR_DODGE_BASE_REWARD * timing * angle
+            if (timing >= MATADOR_PERFECT_DODGE_TIMING_MIN and
+                    angle >= MATADOR_PERFECT_DODGE_ANGLE_MIN):
+                reward += MATADOR_PERFECT_DODGE_BONUS
+
+            self.matador_clean_dodge_timer = MATADOR_COUNTER_HIT_WINDOW
+
+        self.matador_armed = False
+        return reward
+
     # ── Gymnasium API ────────────────────────────────────────────────────────
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
@@ -489,18 +993,39 @@ class VehikillEnv(gym.Env):
         self.memory_timer = 0.0
         self.last_known_opp_pos = None
         self.last_known_opp_vel = None
+        self.last_hit_pos = None
         self.last_hit_side = None
         self.last_hit_timer = 0.0
 
-        # First-frame visibility check so the initial observation is accurate
-        # (mirrors what the first update_memory() call would report) rather
-        # than defaulting every episode to "blind" even when the opponent
-        # happens to start inside the vision cone.
-        if self._can_see(self.agent_pos, self.agent_heading, self.opp_pos):
-            self.vis_state = 'VISIBLE'
-            self.memory_timer = MEMORY_DURATION
-            self.last_known_opp_pos = self.opp_pos.copy()
-            self.last_known_opp_vel = self.opp_vel.copy()
+        self.agent_collision_cooldown = 0.0
+        self.opp_collision_cooldown   = 0.0
+        self.agent_wall_cooldown      = 0.0
+        self.agent_ever_damaged       = False
+        self.prev_behind_dist         = 0.0
+
+        self.matador_armed              = False
+        self.matador_arm_time_to_impact = 0.0
+        self.matador_arm_agent_pos      = None
+        self.matador_arm_opp_vel        = None
+        self.matador_elapsed_since_arm  = 0.0
+        self.matador_min_dist_since_arm = 0.0
+        self.matador_hit_during_pass    = False
+        self.matador_clean_dodge_timer  = 0.0
+
+        self.vulture_hit_count = 0
+
+        # First-frame tracking update (dt=0: no timers decay yet, but a
+        # genuine visibility check still runs) so the initial observation is
+        # accurate rather than defaulting every episode to "blind" even when
+        # the opponent happens to start inside the vision cone. Shares the
+        # exact same logic step() uses every tick — see _update_tracking.
+        self._update_tracking(dt=0.0)
+
+        # "Behind-ness" baseline for Survivor's "moving further behind" bonus
+        # (see _survivor_positional_reward) — computed fresh here rather than
+        # left at the placeholder 0.0 set above, so the very first step()
+        # call doesn't see a spurious large jump from 0 to the real value.
+        self.prev_behind_dist = self._behind_distance()
 
         # Basic spawn-state invariants — catch a bug here rather than let a
         # malformed episode silently reach the (not-yet-written) step loop.
@@ -523,17 +1048,181 @@ class VehikillEnv(gym.Env):
 
     def step(self, action):
         """
-        NOT IMPLEMENTED YET.
+        Advances the episode by exactly one physics tick (DT).
 
-        Will apply `action` (steer, throttle) to the agent vehicle, advance
-        physics by one tick, resolve combat, compute the reward, and return
-        (observation, reward, terminated, truncated, info) per the
-        Gymnasium API — once the reward design is finalized.
+        Order of operations: apply `action` to the agent and whatever
+        `self.opponent_controller` returns to the opponent -> step both
+        vehicles' physics -> resolve combat -> update collision/wall
+        cooldowns and hit-memory -> update vision/memory tracking ->
+        compute the reward for `self.reward_profile` -> check termination.
+
+        Args:
+            action: (steer, throttle), each in [-1, 1].
+
+        Returns:
+            (observation, reward, terminated, truncated, info) per the
+            Gymnasium API.
+              terminated: True the instant either vehicle's health hits 0
+                  (episode = one engagement to the death, not a full
+                  multi-respawn match — see the original env plan).
+              truncated:  True once MATCH_DURATION is reached with nobody
+                  dead yet (safety cap, not a "win").
         """
-        raise NotImplementedError(
-            "step() is intentionally not implemented yet — reward design "
-            "is still being finalized. See the module docstring."
+        assert self.agent_pos is not None, \
+            "reset() must be called before the first step()"
+
+        action = np.asarray(action, dtype=np.float32)
+        assert action.shape == (2,), f"action must have shape (2,), got {action.shape}"
+        agent_steer   = float(np.clip(action[0], -1.0, 1.0))
+        agent_throttle = float(np.clip(action[1], -1.0, 1.0))
+
+        # ── Opponent control ─────────────────────────────────────────────────
+        # No sim/ agent classes are imported here (project decision — see the
+        # module docstring), so real opponent behaviour is supplied
+        # externally via opponent_controller(self) -> (steer, throttle); the
+        # whole env instance is passed in (rather than a built observation)
+        # so an external controller can read whatever raw state it needs. No
+        # controller -> opponent simply doesn't move.
+        if self.opponent_controller is not None:
+            opp_steer, opp_throttle = self.opponent_controller(self)
+            opp_steer    = float(np.clip(opp_steer, -1.0, 1.0))
+            opp_throttle = float(np.clip(opp_throttle, -1.0, 1.0))
+        else:
+            opp_steer, opp_throttle = 0.0, 0.0
+
+        # ── Physics ───────────────────────────────────────────────────────────
+        (self.agent_pos, self.agent_vel, self.agent_heading,
+         agent_hit_wall, agent_hit_box, agent_wall_impact) = self._step_vehicle_physics(
+            self.agent_pos, self.agent_vel, self.agent_heading,
+            agent_steer, agent_throttle,
         )
+        (self.opp_pos, self.opp_vel, self.opp_heading,
+         _opp_hit_wall, _opp_hit_box, _opp_wall_impact) = self._step_vehicle_physics(
+            self.opp_pos, self.opp_vel, self.opp_heading,
+            opp_steer, opp_throttle,
+        )
+
+        # ── Combat ────────────────────────────────────────────────────────────
+        combat = self._resolve_combat()
+        if combat['hit_from_pos'] is not None:
+            self._register_hit(combat['hit_from_pos'])
+        if combat['agent_took_hp'] > 0:
+            self.agent_ever_damaged = True
+
+        # Matador-only: this tick's combat result feeds the dodge state
+        # machine (a hit while armed = failed dodge) and the counter-hit
+        # check (uses the clean-dodge timer as it stood BEFORE this tick's
+        # cooldown decrement below, i.e. "within 3s of a clean dodge").
+        matador_counter_hit = False
+        if self.reward_profile == 'matador':
+            if self.matador_armed and combat['agent_took_hp'] > 0:
+                self.matador_hit_during_pass = True
+            if (combat['agent_dealt_hp'] > 0 and
+                    combat['collision_type'] in ('FTR', 'TBONE') and
+                    self.matador_clean_dodge_timer > 0):
+                matador_counter_hit = True
+
+        # ── Cooldowns ─────────────────────────────────────────────────────────
+        if self.agent_collision_cooldown > 0: self.agent_collision_cooldown -= DT
+        if self.opp_collision_cooldown   > 0: self.opp_collision_cooldown   -= DT
+        if self.agent_wall_cooldown      > 0: self.agent_wall_cooldown      -= DT
+        if self.matador_clean_dodge_timer > 0: self.matador_clean_dodge_timer -= DT
+
+        # ── Vision / memory / hit-sense tracking ────────────────────────────
+        self._update_tracking(dt=DT)
+
+        self.elapsed_time += DT
+
+        # ── Reward (per self.reward_profile — see constants.py) ────────────
+        reward = 0.0
+        if self.reward_profile == 'berserker':
+            reward += combat['agent_dealt_hp'] * (
+                REWARD_DAMAGE_DEALT_PER_HP + BERSERKER_DAMAGE_DEALT_BONUS_PER_HP)
+            reward += combat['agent_took_hp'] * (
+                REWARD_DAMAGE_TAKEN_PER_HP * BERSERKER_DAMAGE_TAKEN_MULTIPLIER)
+            if self.vis_state != 'VISIBLE':
+                reward += BERSERKER_OUT_OF_SIGHT_PER_TICK
+        elif self.reward_profile == 'survivor':
+            reward += combat['agent_dealt_hp'] * (
+                REWARD_DAMAGE_DEALT_PER_HP + SURVIVOR_DAMAGE_DEALT_BONUS_PER_HP)
+            reward += combat['agent_took_hp'] * (
+                REWARD_DAMAGE_TAKEN_PER_HP + SURVIVOR_DAMAGE_TAKEN_BONUS_PER_HP)
+            reward += self._survivor_positional_reward()
+        elif self.reward_profile == 'matador':
+            # No blanket per-HP bonus/multiplier — event-conditional instead.
+            reward += combat['agent_dealt_hp'] * REWARD_DAMAGE_DEALT_PER_HP
+            reward += combat['agent_took_hp']  * REWARD_DAMAGE_TAKEN_PER_HP
+            if self.matador_hit_during_pass and combat['agent_took_hp'] > 0:
+                # Extra penalty ONLY on the tick the hit actually landed
+                # (matador_hit_during_pass stays True afterward purely to
+                # suppress the dodge-success reward at resolution).
+                reward += combat['agent_took_hp'] * MATADOR_HIT_DURING_PASS_BONUS_PER_HP
+            if matador_counter_hit:
+                reward += MATADOR_COUNTER_HIT_BONUS
+            reward += self._update_matador_dodge(DT)
+        else:   # 'vulture'
+            reward += combat['agent_dealt_hp'] * REWARD_DAMAGE_DEALT_PER_HP
+            if combat['agent_dealt_hp'] > 0:
+                self.vulture_hit_count += 1
+                # "my current HP - opponent's current HP", using health as
+                # it stands right after this tick's combat resolution
+                # (confirmed formula; pre/post-hit wasn't specified, this is
+                # the value already naturally available here). Rewards
+                # landing hits while ahead on health, penalizes landing
+                # them while behind — replaces the old removed "no credit
+                # if opponent is healthier" gate with a continuous version.
+                reward += (self.agent_health - self.opp_health)
+            reward += combat['agent_took_hp'] * (
+                REWARD_DAMAGE_TAKEN_PER_HP * VULTURE_DAMAGE_TAKEN_MULTIPLIER)
+
+        # Box hit: REWARD_BOX_HIT is 0 by design — nothing to add, left
+        # unapplied on purpose rather than adding a literal zero.
+        if agent_hit_wall and self.agent_wall_cooldown <= 0:
+            reward += self._wall_penalty(agent_wall_impact)
+            self.agent_wall_cooldown = REWARD_WALL_HIT_COOLDOWN
+
+        # Death bonus per profile — Matador gets neither death nor kill
+        # additions (the doc marks both as "(global value)" explicitly).
+        _death_bonus = {
+            'berserker': BERSERKER_DEATH_BONUS, 'survivor': SURVIVOR_DEATH_BONUS,
+            'matador': 0.0, 'vulture': VULTURE_DEATH_BONUS,
+        }
+
+        terminated = False
+        if self.opp_health <= 0.0:
+            if self.reward_profile == 'vulture':
+                # Not a fixed per-profile constant — depends on how many
+                # hits this kill took (see VULTURE_KILL_EFFICIENCY_BONUS).
+                kill_bonus = VULTURE_KILL_EFFICIENCY_BONUS.get(self.vulture_hit_count, 0.0)
+            elif self.reward_profile == 'matador':
+                kill_bonus = 0.0
+            else:
+                kill_bonus = BERSERKER_KILL_BONUS if self.reward_profile == 'berserker' else SURVIVOR_KILL_BONUS
+            reward += REWARD_KILL_GLOBAL + kill_bonus
+            terminated = True
+        if self.agent_health <= 0.0:
+            reward += REWARD_DEATH_GLOBAL + _death_bonus[self.reward_profile]
+            terminated = True
+        # Both can be true at once (simultaneous Front-to-Front kill) — both
+        # reward components apply, which is correct: the agent both scored
+        # the kill and died in the same exchange.
+
+        truncated = (not terminated) and (self.elapsed_time >= MATCH_DURATION)
+
+        observation = self._build_observation()
+        assert self.observation_space.contains(observation), \
+            "step observation falls outside observation_space bounds"
+        assert math.isfinite(reward), f"reward is not finite: {reward}"
+
+        info = {
+            "agent_dealt_hp":  combat['agent_dealt_hp'],
+            "agent_took_hp":   combat['agent_took_hp'],
+            "collision_type":  combat['collision_type'],
+            "agent_hit_wall":  agent_hit_wall,
+            "agent_hit_box":   agent_hit_box,
+            "vis_state":       self.vis_state,
+        }
+        return observation, float(reward), terminated, truncated, info
 
     def render(self):
         """NOT IMPLEMENTED YET. Will be added after step()."""
