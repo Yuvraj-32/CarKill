@@ -18,6 +18,8 @@ npm start
 Open http://localhost:3000
 
 ## Tech Stack
+- **Physics**: Rapier (server and browser)
+- **Models**: Blender
 - **Frontend**: Three.js (3D), HTML5, CSS3, Vanilla JS (ES Modules)
 - **Backend**: Node.js, Express, Socket.io
 - **Deployment**: Render (`render.yaml`) or any Docker host (`Dockerfile`)
@@ -31,10 +33,16 @@ The server reads `process.env.PORT` and falls back to `3000`, so it works on
 either host without code changes.
 
 ## Architecture
-- `server/` — authoritative game server. `GameRoom` owns all player state and
-  runs collision detection, coin drops, and the match/round timer; the client
-  only reports its own position and requests coin pickups, which the server
-  validates.
-- `client/src/` — Three.js renderer, vehicle physics, HUD, particles, audio,
-  and mobile controls. `Network.js` maps between server units `[0,3000]` and
-  the 3D scene `[0,300]`.
+- `shared/` — code used by both sides: vehicle data, arena layout, the Rapier
+  physics (suspension, tyre grip, 60 ticks/s) and client-side prediction.
+- `server/` — runs the real simulation. `GameRoom` owns health, damage, coins,
+  hazards and the round timer. Browsers only send steering and throttle.
+- `client/src/` — Three.js rendering, effects, HUD, audio, mobile controls. The
+  own car is predicted locally, then gently corrected from server snapshots.
+- `blender/` — Python scripts that model every vehicle and prop in Blender and
+  export them to `client/assets/models/*.glb`. Run `build_vehicles.py` or
+  `build_scenery.py` inside Blender to rebuild; `vehikill_garage.blend` shows all
+  four vehicles.
+- `tests/` — `npm test` checks physics, game rules and prediction.
+
+Press **G** in game to change graphics quality.

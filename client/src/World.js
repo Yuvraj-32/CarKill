@@ -5,26 +5,10 @@
 // ============================================================================
 import * as THREE from 'three';
 import { Sky } from 'three/addons/objects/Sky.js';
-
-export const ARENA_SIZE = 300;
-const HALF = ARENA_SIZE / 2;
-const WALL_HEIGHT = 4;
-const OBSTACLE_COUNT = 14;
-const TREE_COUNT = 30;
-const PIT_COUNT = 5;
-
-// Seeded pseudo-random number generator (Mulberry32)
-// Returns a function that generates deterministic floats [0,1) from a seed.
-function createSeededRng(seed) {
-    let s = seed >>> 0;
-    return function() {
-        s += 0x6D2B79F5;
-        let t = s;
-        t = Math.imul(t ^ (t >>> 15), t | 1);
-        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
-}
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { ARENA_SIZE, HALF, BRIDGES, RAMPS, buildLayout, createSeededRng } from '../../shared/layout.mjs';
+import { modelParts } from './Models.js';
+import { makeSurfaceTextures, fbm, getContactShadowMaterial } from './Graphics.js';
 
 // Theme definitions
 const THEMES = {
@@ -34,15 +18,20 @@ const THEMES = {
         fogColor: 0xe69f63, fogDensity: 0.0035, // Clearer, vibrant fog
         ambientColor: 0xffeedd, sunColor: 0xffaa55,
         riverColor: '#8a7040', riverEmissive: 0x0,
-        groundLabel: 'wasteland'
+        groundLabel: 'wasteland',
+        // Procedural surface + scattered detail
+        surface: { style: 'cracked', colorA: '#5a4528', colorB: '#a07f48', rough: [0.82, 1.0] },
+        tuftColor: 0xa08850, tuftCount: 1400, pebbleColor: 0x6e604a
     },
     toxic: {
         groundColor: '#354d26', groundNoise: '#456631', // Brighter green ground
         skyTurbidity: 15, skyRayleigh: 1.2, skyElevation: 20, skyAzimuth: 90,
-        fogColor: 0x6b9e38, fogDensity: 0.004, // Clearer, toxic green fog
-        ambientColor: 0xccffcc, sunColor: 0xaaff66,
+        fogColor: 0x7f9468, fogDensity: 0.004, // Hazy sage fog
+        ambientColor: 0xdce8dc, sunColor: 0xf2f0c8,
         riverColor: '#1a4a00', riverEmissive: 0x00ff44,
-        groundLabel: 'toxic'
+        groundLabel: 'toxic',
+        surface: { style: 'puddles', colorA: '#2a4020', colorB: '#5a7d3c', rough: [0.42, 0.95] },
+        tuftColor: 0x6fa23a, tuftCount: 1800, pebbleColor: 0x4a5040
     },
     storm: {
         groundColor: '#3a3a3a', groundNoise: '#4d4d4d', // Lighter grey
@@ -50,22 +39,31 @@ const THEMES = {
         fogColor: 0x55556b, fogDensity: 0.006, // Clearer, striking blue-grey fog
         ambientColor: 0xaaaacc, sunColor: 0x7777cc,
         riverColor: '#0a0a0a', riverEmissive: 0x0,
-        groundLabel: 'storm'
+        groundLabel: 'storm',
+        surface: { style: 'streaks', colorA: '#2c2c2f', colorB: '#5c5c61', rough: [0.55, 0.95] },
+        tuftColor: 0x5d5a55, tuftCount: 700, pebbleColor: 0x505056
     }
 };
 
 export class World {
-    constructor(scene, theme = 'wasteland', seed = 12345) {
+    constructor(scene, theme = 'wasteland', seed = 12345, quality = 'high') {
         this.scene = scene;
         this.theme = THEMES[theme] || THEMES.wasteland;
         this.themeName = theme;
+        this.quality = quality;
+        // Positions come from the shared layout (the server uses the same one);
+        // these generators only vary looks.
+        this.layout = buildLayout(seed);
         this.rng = createSeededRng(seed);
-        this.obstacles = [];
-        this.pits = [];
-        this.rivers = [];
-        this.ramps = [];
+        this.decorRng = createSeededRng((seed ^ 0x3c6ef372) >>> 0);
+        this.scatterRng = createSeededRng((seed ^ 0x5bd1e995) >>> 0);
+        this.pits = this.layout.pits;
+        this.ramps = RAMPS;
+        this._canvasTextures = []; // drawn for this world only
         this._meshes = []; // track all added meshes for cleanup
+        this._contactSpots = []; // [x, z, radius] for baked contact shadows
 
+        this._createMaterials();
         this._createGround();
         this._createSandPatches();
         this._createWalls();
@@ -75,6 +73,8 @@ export class World {
         this._createRiver();
         this._createBridges();
         this._createRamps();
+        this._createScatter();
+        this._createContactShadows();
         this._createSky();
         this._setupLighting();
         this._setupFog();
@@ -82,19 +82,23 @@ export class World {
 
     /** Tear down all world objects so a new world can be built */
     destroy() {
-        // Remove all tracked objects from scene
-        this._meshes.forEach(obj => {
-            this.scene.remove(obj);
-            if (obj.geometry) obj.geometry.dispose();
-            if (obj.material) {
-                if (Array.isArray(obj.material)) obj.material.forEach(m => m.dispose());
-                else obj.material.dispose();
-            }
-        });
+        // Remove all tracked objects now, but free GPU memory a little later: if the
+        // old materials went first, three.js would drop their compiled shaders and the
+        // next world would have to recompile every one (a multi-second freeze).
+        const old = this._meshes, mats = [this._waterPhysicalMat, this._waterStandardMat];
+        old.forEach(obj => this.scene.remove(obj));
+        const disposeMat = m => { if (m && !m.userData.shared) m.dispose(); };
+        setTimeout(() => { mats.forEach(disposeMat); old.forEach(obj => {
+            obj.traverse(child => {
+                if (child.isInstancedMesh) child.dispose();
+                if (child.geometry && !child.geometry.userData.shared) child.geometry.dispose();
+                if (Array.isArray(child.material)) child.material.forEach(disposeMat);
+                else disposeMat(child.material);
+            });
+        }); }, 5000);
+        const canvases = this._canvasTextures; setTimeout(() => canvases.forEach(t => t.dispose()), 5000);
         this._meshes = [];
-        this.obstacles = [];
         this.pits = [];
-        this.rivers = [];
         this.ramps = [];
         // Remove sky
         if (this.sky) this.scene.remove(this.sky);
@@ -115,10 +119,66 @@ export class World {
     // Ground
     // ========================================================================
 
+    // ========================================================================
+    // Shared materials (procedural rock: normal + roughness maps, per-instance tint)
+    // ========================================================================
+
+    _createMaterials() {
+        const rock = makeSurfaceTextures({
+            key: 'rock', seed: 31, period: 4, style: 'rock',
+            colorA: '#5a5a55', colorB: '#a3a39a', rough: [0.6, 1.0], normalStrength: 4
+        });
+        this._rockTex = rock;
+        // The models carry baked shading in their vertex colours; UVs are in metres.
+        const mat = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
+        const rockMat = (color) => mat({ color, map: rock.map, normalMap: rock.normalMap, roughnessMap: rock.roughnessMap, normalScale: new THREE.Vector2(1.2, 1.2), metalness: 0.02 });
+        const wood = this._createWoodTexture();
+        const [rockC, leafC] = { wasteland: [0xb08a66, 0x8a8a40], toxic: [0x8f9a80, 0x6f9440], storm: [0x8a8a96, 0x5c6658] }[this.themeName] || [0x8a8a82, 0x6f9440];
+        this._mats = {
+            Rock: rockMat(rockC),
+            Wood: mat({ color: 0xc8b8a4, map: wood, bumpMap: wood, bumpScale: 1.5, roughness: 0.88 }),
+            Steel: mat({ color: 0x6d655e, roughnessMap: rock.roughnessMap, roughness: 0.75, metalness: 0.75 }),
+            DarkMetal: mat({ color: 0x2a2a2c, roughness: 0.6, metalness: 0.6 }),
+            Rubber: mat({ color: 0x1a1a1b, roughness: 0.9 }),
+            Hazard: mat({ color: 0xe0a010, roughness: 0.6 }),
+            Bark: mat({ color: 0x6b5644, map: rock.map, normalMap: rock.normalMap, roughness: 0.95 }),
+            Leaf: mat({ color: leafC, normalMap: rock.normalMap, normalScale: new THREE.Vector2(1.6, 1.6), roughness: 0.85 }),
+            // Lantern bulbs glow through bloom only; no real light, to keep shading cheap.
+            Lamp: new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffb060, emissiveIntensity: 4.0 })
+        };
+        this._mountainMat = rockMat(this._mats.Rock.color.clone().multiplyScalar(0.85));
+    }
+
+    /** Many copies of a Blender model. items: [{ x, y, z, rotY, sx, sy, sz, tint }] */
+    _instances(model, items, { shadow = true, material = null } = {}) {
+        if (!items.length) return;
+        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
+        for (const part of modelParts(model)) {
+            const mesh = new THREE.InstancedMesh(part.geometry, material || this._mats[part.name], items.length);
+            items.forEach((it, i) => {
+                mesh.setMatrixAt(i, m.compose(p.set(it.x, it.y || 0, it.z), q.setFromAxisAngle(up, it.rotY), s.set(it.sx, it.sy, it.sz)));
+                mesh.setColorAt(i, c.setScalar(it.tint));
+            });
+            mesh.castShadow = shadow; mesh.receiveShadow = true;
+            this._add(mesh);
+        }
+    }
+
+    // ========================================================================
+    // Ground
+    // ========================================================================
+
     _createGround() {
-        const texture = this._createGroundTexture();
+        const s = this.theme.surface;
+        const tex = makeSurfaceTextures({
+            key: 'ground-' + this.themeName, seed: 7, period: 8, size: 512,
+            style: s.style, colorA: s.colorA, colorB: s.colorB, rough: s.rough, normalStrength: 3
+        });
+        [tex.map, tex.normalMap, tex.roughnessMap].forEach(t => t.repeat.set(11, 11));
         const mat = new THREE.MeshStandardMaterial({
-            map: texture, bumpMap: texture, bumpScale: 0.15, roughness: 0.95, metalness: 0.05
+            map: tex.map, normalMap: tex.normalMap, roughnessMap: tex.roughnessMap,
+            normalScale: new THREE.Vector2(1.1, 1.1), roughness: 1.0, metalness: 0.0,
+            vertexColors: true
         });
 
         // Split ground into two halves to make room for the sunken river
@@ -126,110 +186,75 @@ export class World {
         const hw = riverWidth / 2;
         const groundDepth = HALF - hw;
 
-        // North half
-        const geoNorth = new THREE.PlaneGeometry(ARENA_SIZE, groundDepth);
-        const north = new THREE.Mesh(geoNorth, mat);
-        north.rotation.x = -Math.PI / 2;
-        north.position.set(HALF, 0, groundDepth / 2);
-        north.receiveShadow = true;
-        this._add(north);
-
-        // South half
-        const geoSouth = new THREE.PlaneGeometry(ARENA_SIZE, groundDepth);
-        const south = new THREE.Mesh(geoSouth, mat);
-        south.rotation.x = -Math.PI / 2;
-        south.position.set(HALF, 0, HALF + hw + groundDepth / 2);
-        south.receiveShadow = true;
-        this._add(south);
+        const makeHalf = (centerZ) => {
+            const geo = new THREE.PlaneGeometry(ARENA_SIZE, groundDepth, 60, 28);
+            this._applyMacroTint(geo, HALF, centerZ);
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.rotation.x = -Math.PI / 2;
+            mesh.position.set(HALF, 0, centerZ);
+            mesh.receiveShadow = true;
+            return this._add(mesh);
+        };
+        makeHalf(groundDepth / 2);                  // North half
+        makeHalf(HALF + hw + groundDepth / 2);      // South half
     }
 
-    _createGroundTexture() {
-        const rng = this.rng;
-        const t = this.theme;
-        const canvas = document.createElement('canvas');
-        canvas.width = 512; canvas.height = 512;
-        const ctx = canvas.getContext('2d');
-        ctx.fillStyle = t.groundColor;
-        ctx.fillRect(0, 0, 512, 512);
-
-        // Noise / cracks
-        for (let i = 0; i < 8000; i++) {
-            const x = rng() * 512, y = rng() * 512;
-            const g = Math.floor(rng() * 20);
-            ctx.fillStyle = t.groundNoise;
-            ctx.globalAlpha = 0.3 + rng() * 0.4;
-            ctx.fillRect(x, y, 1 + rng(), 1 + rng());
+    /** Large-scale brightness/tint variation as vertex colours, so the 30× tiled
+     *  surface texture doesn't read as an obvious repeat. */
+    _applyMacroTint(geo, cx, cz) {
+        const pos = geo.attributes.position;
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+            // PlaneGeometry lies in XY before the -90° X rotation: world z = cz - y
+            const wx = cx + pos.getX(i), wz = cz - pos.getY(i);
+            const m = fbm(wx / ARENA_SIZE, wz / ARENA_SIZE, { px: 3, octaves: 4, seed: 19 });
+            const v = 0.78 + m * 0.42;
+            colors[i * 3] = v * 1.02; colors[i * 3 + 1] = v; colors[i * 3 + 2] = v * 0.96;
         }
-        ctx.globalAlpha = 1;
-
-        // Theme-specific surface detail
-        if (this.themeName === 'wasteland') {
-            // Cracked desert lines
-            ctx.strokeStyle = 'rgba(30,20,5,0.5)'; ctx.lineWidth = 1;
-            for (let i = 0; i < 40; i++) {
-                ctx.beginPath();
-                ctx.moveTo(rng() * 512, rng() * 512);
-                ctx.lineTo(rng() * 512, rng() * 512);
-                ctx.stroke();
-            }
-        } else if (this.themeName === 'toxic') {
-            // Green puddles
-            for (let i = 0; i < 20; i++) {
-                const x = rng() * 512, y = rng() * 512;
-                const r = 5 + rng() * 20;
-                const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
-                grad.addColorStop(0, 'rgba(50,180,0,0.4)');
-                grad.addColorStop(1, 'rgba(50,180,0,0)');
-                ctx.fillStyle = grad;
-                ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-            }
-        } else if (this.themeName === 'storm') {
-            // Ash streaks
-            ctx.strokeStyle = 'rgba(80,80,100,0.3)'; ctx.lineWidth = 2;
-            for (let i = 0; i < 30; i++) {
-                const sx = rng() * 512;
-                ctx.beginPath(); ctx.moveTo(sx, 0); ctx.lineTo(sx + (rng()-0.5)*40, 512); ctx.stroke();
-            }
-        }
-
-        const texture = new THREE.CanvasTexture(canvas);
-        texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.RepeatWrapping;
-        texture.repeat.set(30, 30);
-        return texture;
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     }
+
 
     // ========================================================================
     // Sand patches
     // ========================================================================
 
+    /** Sand drifts: one mesh whose edges are ragged and fade into the ground. */
     _createSandPatches() {
-        const rng = this.rng;
-        for (let i = 0; i < 10; i++) {
-            const radius = 8 + rng() * 18;
-            const x = 25 + rng() * (ARENA_SIZE - 50);
-            const z = 25 + rng() * (ARENA_SIZE - 50);
-            if (Math.abs(z - HALF) < 18) continue;
-
-            const sandGeo = new THREE.CircleGeometry(radius, 32);
-            const sandColor = new THREE.Color().setHSL(0.08 + rng() * 0.04, 0.35 + rng() * 0.15, 0.35 + rng() * 0.1);
-            const sand = new THREE.Mesh(sandGeo, new THREE.MeshStandardMaterial({ color: sandColor, roughness: 0.95 }));
-            sand.rotation.x = -Math.PI / 2;
-            sand.position.set(x, 0.015, z);
-            sand.receiveShadow = true;
-            this._add(sand);
-
-            const rockMat = new THREE.MeshStandardMaterial({ color: 0x666655, roughness: 0.9, metalness: 0.1 });
+        const rng = this.rng, SEG = 40, RINGS = [0, 0.45, 0.68, 0.84, 0.94, 1.04], FADE = [0.95, 0.95, 0.85, 0.55, 0.22, 0];
+        const pos = [], col = [], uv = [], idx = [], stones = [], c = new THREE.Color();
+        const [h, sat, light] = { wasteland: [0.09, 0.38, 0.36], toxic: [0.13, 0.22, 0.26], storm: [0.62, 0.05, 0.24] }[this.themeName] || [0.09, 0.35, 0.36];
+        for (const { x, z, radius } of this.layout.sand) {
+            const base = pos.length / 3, w = [rng() * 6, rng() * 6, rng() * 6];
+            c.setHSL(h + rng() * 0.03, sat + rng() * 0.08, light + rng() * 0.05);
+            RINGS.forEach((r, k) => {
+                for (let i = 0; i <= SEG; i++) {
+                    const a = i / SEG * Math.PI * 2, wob = 1 + (0.13 * Math.sin(a * 2 + w[0]) + 0.09 * Math.sin(a * 3 + w[1]) + 0.05 * Math.sin(a * 7 + w[2])) * r;
+                    const px = Math.min(ARENA_SIZE, Math.max(0, x + Math.cos(a) * radius * r * wob)), pz = z + Math.sin(a) * radius * r * wob;
+                    pos.push(px, 0, z < HALF ? Math.min(pz, HALF - 12.5) : Math.max(pz, HALF + 12.5)); uv.push(px / 6, pz / 6);
+                    col.push(c.r, c.g, c.b, FADE[k]);
+                    if (k && i) { const p = base + k * (SEG + 1) + i, q = p - SEG - 1; idx.push(q - 1, q, p - 1, q, p, p - 1); }
+                }
+            });
             for (let r = 0; r < Math.floor(3 + rng() * 5); r++) {
-                const angle = rng() * Math.PI * 2;
-                const dist = rng() * radius * 0.8;
-                const rSize = 0.15 + rng() * 0.35;
-                const rock = new THREE.Mesh(new THREE.SphereGeometry(rSize, 5, 4), rockMat);
-                rock.position.set(x + Math.cos(angle) * dist, rSize * 0.4, z + Math.sin(angle) * dist);
-                rock.scale.set(1, 0.5 + rng() * 0.3, 1);
-                rock.castShadow = true;
-                this._add(rock);
+                const a = rng() * Math.PI * 2, d = rng() * radius * 0.8, k = 0.15 + rng() * 0.35;
+                stones.push({ x: x + Math.cos(a) * d, y: -k * 0.2, z: z + Math.sin(a) * d, rotY: rng() * 6, sx: k, sy: k * 0.8, sz: k, tint: 0.8 + rng() * 0.3 });
             }
         }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('normal', new THREE.Float32BufferAttribute(pos.map((_, i) => (i % 3 === 1 ? 1 : 0)), 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+        geo.setIndex(idx);
+        const sand = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+            vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide,
+            normalMap: this._rockTex.normalMap, normalScale: new THREE.Vector2(0.35, 0.35), polygonOffset: true, polygonOffsetFactor: -1
+        }));
+        sand.position.y = 0.012;
+        sand.receiveShadow = true;
+        this._add(sand);
+        this._instances('pebble', stones.filter(s => Math.abs(s.z - HALF) > 13));
     }
 
     // ========================================================================
@@ -237,117 +262,71 @@ export class World {
     // ========================================================================
 
     _createTrees() {
-        const rng = this.rng;
-        const isDead = (this.themeName === 'wasteland' || this.themeName === 'storm');
-
-        for (let i = 0; i < TREE_COUNT; i++) {
-            const x = 15 + rng() * (ARENA_SIZE - 30);
-            const z = 15 + rng() * (ARENA_SIZE - 30);
-            if (Math.abs(z - HALF) < 18) continue;
-
-            let tooClose = false;
-            for (const obs of this.obstacles) {
-                const dx2 = x - obs.x, dz2 = z - obs.z;
-                if (Math.sqrt(dx2 * dx2 + dz2 * dz2) < 8) { tooClose = true; break; }
-            }
-            if (tooClose) continue;
-
-            const tree = new THREE.Group();
-            const treeHeight = 3 + rng() * 3;
-            const trunkRadius = 0.25 + rng() * 0.15;
-            // Dead/dry trunk color
-            const trunkHue = isDead ? 0.06 : 0.07;
-            const trunkLightness = isDead ? 0.15 + rng() * 0.08 : 0.2 + rng() * 0.1;
-
-            const trunk = new THREE.Mesh(
-                new THREE.CylinderGeometry(trunkRadius * 0.7, trunkRadius, treeHeight, 8),
-                new THREE.MeshStandardMaterial({ color: new THREE.Color().setHSL(trunkHue, 0.3, trunkLightness), roughness: 0.98 })
-            );
-            trunk.position.y = treeHeight / 2;
-            trunk.castShadow = true;
-            tree.add(trunk);
-
-            if (isDead) {
-                // Dead tree: sparse, bare branches
-                const branchMat = new THREE.MeshStandardMaterial({ color: 0x3a2a1a, roughness: 0.98 });
-                for (let b = 0; b < 4 + Math.floor(rng() * 4); b++) {
-                    const bLen = 0.8 + rng() * 1.5;
-                    const bGeo = new THREE.CylinderGeometry(0.04, 0.04, bLen, 4);
-                    const branch = new THREE.Mesh(bGeo, branchMat);
-                    branch.rotation.z = (rng() - 0.5) * Math.PI * 0.8;
-                    branch.rotation.y = rng() * Math.PI * 2;
-                    branch.position.set(0, treeHeight * (0.4 + rng() * 0.5), 0);
-                    tree.add(branch);
-                }
-            } else {
-                // Living pine tree with foliage
-                const foliageH = this.themeName === 'toxic' ? 0.28 : (0.3 + rng() * 0.05);
-                const foliageS = this.themeName === 'toxic' ? 0.9 : (0.5 + rng() * 0.2);
-                const foliageL = this.themeName === 'toxic' ? 0.18 : (0.2 + rng() * 0.1);
-                const foliageMat = new THREE.MeshStandardMaterial({
-                    color: new THREE.Color().setHSL(foliageH, foliageS, foliageL), roughness: 0.9
-                });
-                const layers = 3 + Math.floor(rng() * 2);
-                for (let l = 0; l < layers; l++) {
-                    const r = 2.0 - (l * 0.4);
-                    const cone = new THREE.Mesh(new THREE.ConeGeometry(r, 3.0, 7), foliageMat);
-                    cone.position.set(0, treeHeight * 0.6 + (l * 1.5), 0);
-                    const pos = cone.geometry.attributes.position;
-                    for (let j = 0; j < pos.count; j++) {
-                        if (pos.getY(j) > 0) continue;
-                        pos.setX(j, pos.getX(j) * (0.85 + rng() * 0.3));
-                        pos.setZ(j, pos.getZ(j) * (0.85 + rng() * 0.3));
-                    }
-                    cone.geometry.computeVertexNormals();
-                    cone.castShadow = true;
-                    tree.add(cone);
-                }
-            }
-
-            tree.position.set(x, 0, z);
-            this._add(tree);
-            this.obstacles.push({ mesh: trunk, box: null, w: trunkRadius * 3, d: trunkRadius * 3, x, z });
+        const alive = this.themeName === 'toxic', kinds = alive ? 2 : 3;
+        const rows = Array.from({ length: kinds }, () => []);
+        for (const { x, z, height, rotY, seed } of this.layout.trees) {
+            const k = height / 4.5;                         // models are 4.5 m tall
+            rows[seed % kinds].push({ x, z, rotY, sx: k, sy: k, sz: k, tint: 0.8 + ((seed >>> 8) % 100) / 250 });
+            this._contactSpots.push([x, z, alive ? 2.4 : 1.3]);
         }
+        rows.forEach((items, i) => this._instances((alive ? 'pine' : 'tree') + i, items));
     }
 
     // ========================================================================
     // Pits
     // ========================================================================
 
+    /** Lava pits: molten cracks under drifting crust, a scorched ragged rim and rubble. */
     _createPits() {
-        const rng = this.rng;
-        for (let i = 0; i < PIT_COUNT; i++) {
-            const x = 35 + rng() * (ARENA_SIZE - 70);
-            const z = 35 + rng() * (ARENA_SIZE - 70);
-            const radius = 3 + rng() * 2.5;
-            if (Math.abs(z - HALF) < 20) continue;
-
-            let tooClose = false;
-            for (const obs of this.obstacles) {
-                const dx2 = x - obs.x, dz2 = z - obs.z;
-                if (Math.sqrt(dx2 * dx2 + dz2 * dz2) < radius + 6) { tooClose = true; break; }
-            }
-            if (tooClose) continue;
-
-            const pit = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius * 0.8, 3, 24), new THREE.MeshStandardMaterial({ color: 0x080808, roughness: 1.0 }));
-            pit.translateX(x).translateY(-1.5).translateZ(z);
+        const mat = this._lavaMat = new THREE.ShaderMaterial({
+            uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 } }]),
+            fog: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3,
+            vertexShader: `varying vec2 vP; varying vec3 vView; varying float vR;
+                #include <fog_pars_vertex>
+                void main() { vec4 w = modelMatrix * vec4(position, 1.); vP = position.xz; vR = length(modelMatrix[0].xyz); vView = w.xyz - cameraPosition;
+                    vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
+                    #include <fog_vertex>
+                }`,
+            fragmentShader: `uniform float uTime; varying vec2 vP; varying vec3 vView; varying float vR;
+                #include <fog_pars_fragment>
+                float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
+                float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1,0)), f.x), mix(h(i + vec2(0,1)), h(i + 1.), f.x), f.y); }
+                float fbm(vec2 p) { return n(p) * .55 + n(p * 2.1 + 7.) * .3 + n(p * 4.3 + 3.) * .15; }
+                void main() {
+                    float r = length(vP), wob = (fbm(normalize(vP + 1e-4) * 2.6 + vR) - .5) * .34, edge = r - .96 - wob;     // 0 at the rim
+                    vec2 sunk = vP * vR + normalize(vView).xz / max(.25, -normalize(vView).y) * .45;                          // lava lies below ground level
+                    float inside = 1. - smoothstep(-.10, 0., length(sunk) / vR - .96 - wob);
+                    vec2 q = sunk * .75 + vec2(uTime * .05, uTime * .03); float f = fbm(q + fbm(q * 1.4 - uTime * .04) * 1.3);
+                    float crack = 1. - smoothstep(0., .11, abs(f - .5)), hot = smoothstep(.56, .72, f);
+                    vec3 crust = vec3(.030, .018, .014) * (.6 + n(sunk * 6.)), lava = mix(vec3(1.5, .16, .01), vec3(3.2, 1.15, .16), max(hot, crack * crack));
+                    vec3 molten = mix(crust, lava, clamp(max(crack, hot) + .05, 0., 1.)) + vec3(.35, .03, .0) * (1. - r);
+                    vec3 wall = vec3(.05, .03, .022) + vec3(.9, .16, .02) * smoothstep(.10, -.02, edge + .10) * .5;
+                    vec3 c = mix(wall, molten, inside);
+                    float out_ = smoothstep(0., .42, edge); c = mix(c, vec3(.045, .032, .024), smoothstep(-.02, .06, edge));
+                    c += vec3(.55, .09, .012) * exp(-max(0., edge) * 9.) * (.85 + .15 * sin(uTime * 2.3)) * step(0., edge);
+                    gl_FragColor = vec4(c, (1. - out_) * (.98 - .25 * smoothstep(0., .3, edge) * n(vP * vR * 3.)));
+                    #include <tonemapping_fragment>
+                    #include <colorspace_fragment>
+                    #include <fog_fragment>
+                }`
+        });
+        const geo = new THREE.CircleGeometry(1.5, 40).rotateX(-Math.PI / 2), rubble = [], rng = this.rng;
+        for (const { x, z, radius } of this.layout.pits) {
+            const pit = new THREE.Mesh(geo, mat);
+            pit.position.set(x, 0.03, z); pit.scale.setScalar(radius);
+            pit.renderOrder = 1;                            // always on top of sand drifts: a pit must be visible
             this._add(pit);
-
-            const hole = new THREE.Mesh(new THREE.CircleGeometry(radius, 32), new THREE.MeshBasicMaterial({ color: 0x0a0a0a }));
-            hole.rotation.x = -Math.PI / 2; hole.position.set(x, 0.02, z); this._add(hole);
-
-            const ring = new THREE.Mesh(new THREE.RingGeometry(radius - 0.15, radius + 0.4, 32), new THREE.MeshBasicMaterial({ color: 0xff4400, transparent: true, opacity: 0.55, side: THREE.DoubleSide }));
-            ring.rotation.x = -Math.PI / 2; ring.position.set(x, 0.03, z); this._add(ring);
-
-            const outerRing = new THREE.Mesh(new THREE.RingGeometry(radius + 0.4, radius + 0.8, 32), new THREE.MeshBasicMaterial({ color: 0xff8800, transparent: true, opacity: 0.25, side: THREE.DoubleSide }));
-            outerRing.rotation.x = -Math.PI / 2; outerRing.position.set(x, 0.025, z); this._add(outerRing);
-
-            const glowLight = new THREE.PointLight(0xff3300, 2, radius * 4);
-            glowLight.position.set(x, -0.5, z); this._add(glowLight);
-
-            this.pits.push({ x, z, radius: radius * 0.85 });
+            for (let i = 0; i < 26; i++) {
+                const a = i / 26 * Math.PI * 2 + rng() * 0.2, d = radius * (0.98 + rng() * 0.26), k = 0.14 + rng() ** 2 * 0.42;
+                rubble.push({ x: x + Math.cos(a) * d, y: -k * 0.35, z: z + Math.sin(a) * d, rotY: rng() * 6, sx: k * 1.2, sy: k * 0.8, sz: k, tint: 0.3 + rng() * 0.25 });
+            }
         }
+        this._instances('pebble', rubble);
     }
+
+    // ========================================================================
+    // River
+    // ========================================================================
 
     _createRiver() {
         const riverWidth = 24;
@@ -414,7 +393,9 @@ export class World {
             mainWaterMat.emissive = tc.emissive;
             mainWaterMat.emissiveIntensity = this.themeName === 'toxic' ? 0.8 : 0.4;
         }
-        const mainWater = new THREE.Mesh(mainWaterGeo, mainWaterMat);
+        this._waterStandardMat = mainWaterMat;
+        this._waterTheme = tc;
+        const mainWater = new THREE.Mesh(mainWaterGeo, this._waterMaterialFor(this.quality));
         mainWater.rotation.x = -Math.PI / 2;
         mainWater.position.set(HALF, -0.85, riverZ); // Lowered river
         mainWater.receiveShadow = true;
@@ -450,58 +431,178 @@ export class World {
         [-1, 1].forEach(side => {
             const foamMat = new THREE.MeshBasicMaterial({
                 color: 0xffffff,
-                transparent: true, opacity: this.themeName === 'storm' ? 0.12 : 0.3,
+                transparent: true, opacity: this.themeName === 'storm' ? 0.06 : 0.14,
                 map: this._foamTex, depthWrite: false
             });
             const foam = new THREE.Mesh(
-                new THREE.PlaneGeometry(ARENA_SIZE - 4, 2.5),
+                new THREE.PlaneGeometry(ARENA_SIZE - 4, 1.6),
                 foamMat
             );
             foam.rotation.x = -Math.PI / 2;
-            foam.position.set(HALF, -0.70, riverZ + side * (hw - 1.5));
+            foam.position.set(HALF, -0.70, riverZ + side * (hw - 2.4));
             this._add(foam);
         });
 
-        // ---- Bank edges ----
-        const bankMat = new THREE.MeshStandardMaterial({ color: tc.bankColor, roughness: 0.9 });
-        [-1, 1].forEach(side => {
-            // Sloped bank connecting ground to river bed
-            const bankGeo = new THREE.PlaneGeometry(ARENA_SIZE, 3.0);
-            const bank = new THREE.Mesh(bankGeo, bankMat);
-            // Angle the plane downwards towards the river
-            bank.rotation.x = -Math.PI / 2 + (side * 0.5); 
-            bank.position.set(HALF, -0.4, riverZ + side * (hw - 0.2)); 
-            bank.castShadow = true;
-            bank.receiveShadow = true;
-            this._add(bank);
+        this._createBanks(riverZ, hw, tc.bankColor);
+    }
 
-            // Wet sand strip right at water's edge, tilted to match the bank
-            const wetMat = new THREE.MeshStandardMaterial({
-                color: new THREE.Color(tc.bankColor).multiplyScalar(0.6), roughness: 0.5, metalness: 0.1
-            });
-            const wetStrip = new THREE.Mesh(
-                new THREE.PlaneGeometry(ARENA_SIZE, 1.2),
-                wetMat
-            );
-            wetStrip.rotation.x = -Math.PI / 2 + (side * 0.5);
-            wetStrip.position.set(HALF, -0.65, riverZ + side * (hw - 0.7));
-            this._add(wetStrip);
-        });
-
-        // ---- Caustic / animated shimmer point lights ----
-        const lightCount = this.themeName === 'toxic' ? 5 : 4;
-        this._causticLights = [];
-        for (let i = 0; i < lightCount; i++) {
-            const lx = 20 + (ARENA_SIZE - 40) * (i / (lightCount - 1));
-            const lightColor = tc.lightColor ||
-                (this.themeName === 'wasteland' ? 0x88ccff : 0x4488cc);
-            const light = new THREE.PointLight(lightColor, 0.8, 20);
-            light.position.set(lx, 1.5, riverZ);
-            this._causticLights.push({ light, baseX: lx, phase: rng() * Math.PI * 2 });
-            this._add(light);
+    /** Eroded river banks: a ribbon with a ragged top edge, sloping into the bed. */
+    _createBanks(riverZ, hw, bankColor) {
+        const N = 220, pos = [], col = [], uv = [], idx = [], stones = [], rng = this.decorRng;
+        // [distance towards the water, height, darkness (wetness)]
+        const P = [[-1.7, 0.012, 1.0], [0.08, 0.04, 1.05], [0.35, -0.12, 0.95], [1.0, -0.55, 0.75], [1.7, -0.95, 0.42], [3.4, -1.7, 0.34], [6.0, -2.9, 0.3]];
+        const top = new THREE.Color(this.theme.surface.colorB).lerp(new THREE.Color(bankColor), 0.45);
+        for (const side of [-1, 1]) {
+            const base = pos.length / 3, off = side * 7.3;
+            for (let i = 0; i <= N; i++) {
+                const x = i / N * ARENA_SIZE;
+                const wob = Math.sin(x * 0.21 + off) * 0.4 + Math.sin(x * 0.53 + off * 2) * 0.3 + Math.sin(x * 1.37 + off * 3) * 0.18;
+                P.forEach(([d, y, k], r) => {
+                    const push = r === 0 ? wob : r === 1 ? Math.max(0, wob * 0.5) : r < 6 ? Math.max(0, wob * 0.75 + 0.2) : 0;     // never back over the ground
+                    const px = x + (r > 1 ? Math.sin(x * 2.3 + r * 2) * 0.25 : 0), z = riverZ + side * (hw - d - push), n = 0.88 + rng() * 0.24;
+                    pos.push(px, y + (r > 1 && r < 6 ? (rng() - 0.5) * 0.16 : 0), z);
+                    col.push(top.r * k * n, top.g * k * n, top.b * k * n, r ? 1 : 0); uv.push(px / 2.2, (d + (y < 0 ? -y : 0)) / 2.2);
+                    if (i && r) { const p = base + i * P.length + r, q = p - P.length; idx.push(...(side < 0 ? [q - 1, q, p - 1, q, p, p - 1] : [q - 1, p - 1, q, q, p - 1, p])); }
+                });
+                if (rng() < 0.42) { const k = 0.15 + rng() ** 2 * 0.75; stones.push({ x: x + rng(), y: -0.75 - k * 0.3, z: riverZ + side * (hw - 0.9 - wob * 0.75 - rng() * 1.2), rotY: rng() * 6, sx: k, sy: k * 0.75, sz: k, tint: 0.55 + rng() * 0.35 }); }
+            }
         }
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+        geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
+        geo.setIndex(idx); geo.computeVertexNormals();
+        const bank = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+            vertexColors: true, transparent: true, map: this._rockTex.map, normalMap: this._rockTex.normalMap, color: 0xd8d8d8, roughness: 0.85,
+            side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -2
+        }));
+        bank.receiveShadow = true;
+        this._add(bank);
+        const nearBridge = (it) => BRIDGES.some(b => Math.abs(it.x - b.x) < b.w / 2 + 0.6);
+        this._instances('rock1', stones.filter(it => !nearBridge(it)), { shadow: false });
+    }
 
-        this.rivers.push({ x1: 2, x2: ARENA_SIZE - 2, z1: riverZ - hw, z2: riverZ + hw });
+    /** High: refractive water (transmission) that shows the river bed and stones
+     *  through moving ripples. Low: the original opaque-ish standard water. */
+    _waterMaterialFor(quality) {
+        if (quality !== 'high') return this._waterStandardMat;
+        if (!this._waterPhysicalMat) {
+            const tc = this._waterTheme;
+            const ripples = makeSurfaceTextures({ key: 'water', seed: 53, period: 4, style: 'water', normalStrength: 5 });
+            ripples.normalMap.repeat.set(14, 2);
+            this._waterNormal = ripples.normalMap;
+            this._waterPhysicalMat = new THREE.MeshPhysicalMaterial({
+                color: new THREE.Color(tc.shallowColor).lerp(new THREE.Color(0xffffff), 0.35),
+                roughness: 0.05, metalness: 0.0,
+                transmission: 0.92, thickness: 1.6, ior: 1.33,
+                attenuationColor: new THREE.Color(tc.deepColor), attenuationDistance: 2.2,
+                normalMap: ripples.normalMap, normalScale: new THREE.Vector2(0.45, 0.45),
+                specularIntensity: 1.0,
+                emissive: tc.emissive || new THREE.Color(0),
+                emissiveIntensity: this.themeName === 'toxic' ? 0.12 : 0.05
+            });
+        }
+        return this._waterPhysicalMat;
+    }
+
+    /** Swap quality-dependent pieces at runtime (called from the G-key toggle / auto-drop). */
+    setQuality(quality) {
+        this.quality = quality;
+        if (this._waterMesh) this._waterMesh.material = this._waterMaterialFor(quality);
+    }
+
+    // ========================================================================
+    // Instance scattering — pebbles, grass/scrub tufts and river-bed stones,
+    // placed in noise-driven clusters (procedural, from scatterRng only).
+    // ========================================================================
+
+    _createScatter() {
+        const rng = this.scatterRng, t = this.theme;
+        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+        const e = new THREE.Euler(), c = new THREE.Color();
+        const blocked = (x, z, pad) =>
+            Math.abs(z - HALF) < 16 ||
+            this.pits.some(pt => Math.hypot(x - pt.x, z - pt.z) < pt.radius + pad) ||
+            this.ramps.some(r => Math.abs(x - r.x) < r.w / 2 + pad && Math.abs(z - r.z) < r.d / 2 + pad);
+        const density = (x, z) => fbm(x / ARENA_SIZE, z / ARENA_SIZE, { px: 6, octaves: 3, seed: 77 });
+
+        // ---- Pebbles ----
+        const pebbleGeo = modelParts('pebble')[0].geometry;
+        const pebbleMat = new THREE.MeshStandardMaterial({
+            color: t.pebbleColor, normalMap: this._rockTex.normalMap, roughnessMap: this._rockTex.roughnessMap, roughness: 1.0
+        });
+        const pebbleX = [];
+        for (let i = 0; i < 4000 && pebbleX.length < 900; i++) {
+            const x = 4 + rng() * (ARENA_SIZE - 8), z = 4 + rng() * (ARENA_SIZE - 8);
+            if (density(x, z) < 0.45 + rng() * 0.2 || blocked(x, z, 1)) continue;
+            const r = 0.08 + Math.pow(rng(), 3) * 0.35;
+            pebbleX.push([x, z, r, rng() * Math.PI, rng() * Math.PI, 0.5 + rng() * 0.4, 0.8 + rng() * 0.4]);
+        }
+        const pebbles = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleX.length);
+        pebbleX.forEach(([x, z, r, a, b, sy, tint], i) => {
+            q.setFromEuler(e.set(0, a + b, 0));
+            pebbles.setMatrixAt(i, m.compose(p.set(x, 0, z), q, s.set(r, r * sy, r)));
+            pebbles.setColorAt(i, c.setScalar(tint));
+        });
+        pebbles.receiveShadow = true;
+        this._add(pebbles);
+
+        // ---- Tufts (dry grass / toxic grass / dead twigs) ----
+        const blades = [];
+        for (let b = 0; b < 6; b++) {
+            const h = 0.35 + (b % 3) * 0.12;
+            const blade = new THREE.ConeGeometry(0.035, h, 3);
+            blade.translate(0, h / 2, 0);
+            blade.rotateZ((b % 2 ? 1 : -1) * (0.25 + (b * 0.07)));
+            blade.rotateY(b * 1.05);
+            blades.push(blade);
+        }
+        const tuftGeo = mergeGeometries(blades);
+        blades.forEach(g => g.dispose());
+        const tuftMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85 });
+        const tuftX = [];
+        for (let i = 0; i < t.tuftCount * 4 && tuftX.length < t.tuftCount; i++) {
+            const x = 3 + rng() * (ARENA_SIZE - 6), z = 3 + rng() * (ARENA_SIZE - 6);
+            if (density(x + 37, z - 11) < 0.48 + rng() * 0.18 || blocked(x, z, 0.5)) continue;
+            tuftX.push([x, z, 0.7 + rng() * 0.9, rng() * Math.PI * 2, 0.75 + rng() * 0.45]);
+        }
+        const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftX.length);
+        const base = new THREE.Color(t.tuftColor);
+        tuftX.forEach(([x, z, sc, ry, tint], i) => {
+            q.setFromEuler(e.set(0, ry, 0));
+            tufts.setMatrixAt(i, m.compose(p.set(x, 0, z), q, s.set(sc, sc, sc)));
+            tufts.setColorAt(i, c.copy(base).multiplyScalar(tint));
+        });
+        tufts.receiveShadow = true;
+        this._add(tufts);
+
+        // ---- River-bed stones (visible through the refractive water on High) ----
+        const bedX = [];
+        for (let i = 0; i < 160; i++) {
+            bedX.push([4 + rng() * (ARENA_SIZE - 8), HALF + (rng() - 0.5) * 22, 0.25 + rng() * 0.6, rng() * Math.PI, 0.6 + rng() * 0.5]);
+        }
+        const bedStones = new THREE.InstancedMesh(pebbleGeo, pebbleMat, bedX.length);
+        bedX.forEach(([x, z, r, ry, tint], i) => {
+            q.setFromEuler(e.set(0, ry, 0));
+            bedStones.setMatrixAt(i, m.compose(p.set(x, -1.0, z), q, s.set(r, r * 0.5, r)));
+            bedStones.setColorAt(i, c.setScalar(tint));
+        });
+        this._add(bedStones);
+    }
+
+    // ========================================================================
+    // Baked contact shadows (ambient occlusion where objects meet the ground)
+    // ========================================================================
+
+    _createContactShadows() {
+        const spots = this._contactSpots.filter(([, z]) => Math.abs(z - HALF) > 13);
+        if (!spots.length) return;
+        const geo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+        const mesh = new THREE.InstancedMesh(geo, getContactShadowMaterial(), spots.length);
+        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
+        spots.forEach(([x, z, r], i) => mesh.setMatrixAt(i, m.compose(p.set(x, 0.03, z), q, s.set(r * 2, 1, r * 2))));
+        mesh.renderOrder = 1;
+        this._add(mesh);
     }
 
     /** Create a flowing water texture with diagonal streaks */
@@ -532,7 +633,9 @@ export class World {
             ctx.arc(rng() * 512, rng() * 256, 3 + rng() * 20, 0, Math.PI * 2);
             ctx.stroke();
         }
-        return new THREE.CanvasTexture(c);
+        const own = new THREE.CanvasTexture(c);
+        this._canvasTextures.push(own);
+        return own;
     }
 
     /** Create a shimmer/highlight texture */
@@ -551,7 +654,9 @@ export class World {
             ctx.fillStyle = grad;
             ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
         }
-        return new THREE.CanvasTexture(c);
+        const own = new THREE.CanvasTexture(c);
+        this._canvasTextures.push(own);
+        return own;
     }
 
     /** Create foam edge texture */
@@ -571,293 +676,45 @@ export class World {
             ctx.fillStyle = grad;
             ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
         }
-        return new THREE.CanvasTexture(c);
+        const own = new THREE.CanvasTexture(c);
+        this._canvasTextures.push(own);
+        return own;
     }
 
     // ========================================================================
     // Wooden Bridges — rustic planks with log railings
     // ========================================================================
 
-    _createBridges() {
-        const bridgeConfigs = [
-            { x: 80, w: 10 },
-            { x: 220, w: 10 }
-        ];
-        const riverZ = HALF;
-        const bridgeLen = 30;
-        const rng = this.rng;
-
-        // Materials
-        const woodTex = this._createWoodTexture();
-        const darkWood = 0x3d2817;
-        const metalMat = new THREE.MeshStandardMaterial({ 
-            color: 0x333333, roughness: 0.7, metalness: 0.8 
-        });
-        const deckMat = new THREE.MeshStandardMaterial({ 
-            map: woodTex, bumpMap: woodTex, bumpScale: 0.08, 
-            roughness: 0.9, metalness: 0.05 
-        });
-
-        bridgeConfigs.forEach(cfg => {
-            const group = new THREE.Group();
-            const plankW = cfg.w - 0.6;
-
-            // 1. Planks (uneven for rugged look)
-            for (let p = -bridgeLen / 2; p < bridgeLen / 2; p += 0.8) {
-                const plank = new THREE.Mesh(
-                    new THREE.BoxGeometry(plankW, 0.15, 0.75),
-                    deckMat
-                );
-                // Slightly uneven
-                plank.position.set(0, 0.76 + (rng() * 0.04), p);
-                plank.rotation.x = (rng() - 0.5) * 0.06;
-                plank.rotation.z = (rng() - 0.5) * 0.04;
-                plank.castShadow = true;
-                plank.receiveShadow = true;
-                group.add(plank);
-            }
-
-            // 2. Thick Support Beams (underneath)
-            [-1, 1].forEach(side => {
-                const beam = new THREE.Mesh(
-                    new THREE.BoxGeometry(0.6, 0.5, bridgeLen),
-                    new THREE.MeshStandardMaterial({ color: darkWood, roughness: 0.9 })
-                );
-                beam.position.set(side * (plankW / 2 - 0.8), 0.45, 0);
-                beam.castShadow = true;
-                group.add(beam);
-            });
-
-            // 3. Thick Concrete/Metal Pillars into the river bed
-            [-1, 0, 1].forEach(pIdx => {
-                [-1, 1].forEach(side => {
-                    // Pillars go from y=0.5 down to riverbed (y=-2.0 relative to group)
-                    const pillarGeo = new THREE.CylinderGeometry(0.5, 0.6, 4, 8);
-                    const pillar = new THREE.Mesh(pillarGeo, metalMat);
-                    pillar.position.set(side * (plankW / 2 - 0.4), -1.0, pIdx * 8);
-                    pillar.castShadow = true;
-                    group.add(pillar);
-                });
-            });
-
-            // 4. Side Railings (Metal Pipes + Diagonal Trusses)
-            [-1, 1].forEach(side => {
-                const railX = side * (plankW / 2 + 0.1);
-                
-                // Top rail pipe
-                const topRail = new THREE.Mesh(
-                    new THREE.CylinderGeometry(0.15, 0.15, bridgeLen, 8),
-                    metalMat
-                );
-                topRail.rotation.x = Math.PI / 2;
-                topRail.position.set(railX, 1.4, 0);
-                topRail.castShadow = true;
-                group.add(topRail);
-
-                // Bottom rail pipe
-                const botRail = new THREE.Mesh(
-                    new THREE.CylinderGeometry(0.1, 0.1, bridgeLen, 8),
-                    metalMat
-                );
-                botRail.rotation.x = Math.PI / 2;
-                botRail.position.set(railX, 0.9, 0);
-                botRail.castShadow = true;
-                group.add(botRail);
-
-                // Vertical posts
-                for (let p = -bridgeLen / 2; p <= bridgeLen / 2; p += 3) {
-                    const post = new THREE.Mesh(
-                        new THREE.BoxGeometry(0.2, 1.0, 0.2),
-                        metalMat
-                    );
-                    post.position.set(railX, 1.0, p);
-                    post.castShadow = true;
-                    group.add(post);
-                }
-
-                // Diagonal Truss X-crosses
-                for (let p = -bridgeLen / 2 + 1.5; p < bridgeLen / 2; p += 3) {
-                    const cross1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.2, 0.08), metalMat);
-                    cross1.rotation.x = Math.PI / 4;
-                    cross1.position.set(railX, 1.15, p);
-                    group.add(cross1);
-
-                    const cross2 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 3.2, 0.08), metalMat);
-                    cross2.rotation.x = -Math.PI / 4;
-                    cross2.position.set(railX, 1.15, p);
-                    group.add(cross2);
-                }
-
-                // Add collision boxes for railings so cars don't fall off easily
-                this.obstacles.push({
-                    mesh: null, box: null,
-                    w: 0.5, d: bridgeLen,
-                    x: cfg.x + railX, z: riverZ
-                });
-            });
-
-            // Adjust group so planks are exactly flush with y=0 ground
-            group.position.set(cfg.x, -0.76, riverZ);
-            this.scene.add(group);
-        });
-    }
-
-    // ========================================================================
-    // Ramps — stepped concrete ramps (simple, bug-free)
-    // ========================================================================
-
-    _createRamps() {
-        const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4a45, roughness: 0.95, metalness: 0.05 });
-        const stripeMat = new THREE.MeshBasicMaterial({ color: 0xffcc00 });
-
-        const configs = [
-            { x: 40, z: 132, rotY: 0 },
-            { x: 150, z: 168, rotY: Math.PI },
-            { x: 260, z: 132, rotY: 0 }
-        ];
-
-        const rampW = 10, totalH = 4.0, totalD = 12; // made slightly wider
-
-        configs.forEach(cfg => {
-            const group = new THREE.Group();
-
-            // Build Mountain Slope (Wedge with jagged terrain)
-            // Using a BoxGeometry with segments so we can perturb the top vertices
-            const geo = new THREE.BoxGeometry(rampW, totalH, totalD, 5, 1, 8);
-            const pos = geo.attributes.position;
-            
-            for (let i = 0; i < pos.count; i++) {
-                const y = pos.getY(i);
-                const z = pos.getZ(i);
-                const x = pos.getX(i);
-
-                // Only perturb the top surface to form the slope
-                if (y > 0) {
-                    // z goes from -totalD/2 (back/bottom) to +totalD/2 (front/top)
-                    const progress = (z + totalD / 2) / totalD;
-                    
-                    // Base height for the perfect slope
-                    let newY = -totalH / 2 + progress * totalH;
-
-                    // Add random noise to make it jagged like a mountain
-                    // We avoid noise at the very front/back edges so it transitions smoothly
-                    if (progress > 0.05 && progress < 0.95) {
-                        newY += (Math.random() - 0.5) * 0.8;
-                        
-                        // Also add slight horizontal noise
-                        if (Math.abs(x) < rampW / 2 - 0.1) {
-                            pos.setX(i, x + (Math.random() - 0.5) * 0.5);
-                        }
-                    }
-
-                    pos.setY(i, newY);
-                }
-            }
-            geo.computeVertexNormals();
-
-            const slope = new THREE.Mesh(geo, rockMat);
-            slope.position.set(0, totalH / 2, 0);
-            slope.castShadow = true;
-            slope.receiveShadow = true;
-            group.add(slope);
-
-            // Caution stripe on top edge (front)
-            const stripe = new THREE.Mesh(
-                new THREE.BoxGeometry(rampW + 0.1, 0.08, 0.4),
-                stripeMat
-            );
-            stripe.position.set(0, totalH + 0.04, totalD / 2 - 0.2);
-            group.add(stripe);
-
-            group.rotation.y = cfg.rotY;
-            group.position.set(cfg.x, 0, cfg.z);
-            this.scene.add(group);
-
-            this.ramps.push({
-                x: cfg.x, z: cfg.z,
-                w: rampW, d: totalD,
-                height: totalH,
-                rotY: cfg.rotY
-            });
-        });
-    }
-
-    // ========================================================================
-    // Walls
-    // ========================================================================
-
-    _createWalls() {
-        const rockMat = new THREE.MeshStandardMaterial({ color: 0x4a4a45, roughness: 0.95, metalness: 0.05 });
-        
-        // Generate a rugged mountain range enclosing the arena
-        for (let i = 0; i < 200; i++) {
-            const isTopBottom = Math.random() > 0.5;
-            let x, z;
-            if (isTopBottom) {
-                x = -20 + Math.random() * (ARENA_SIZE + 40);
-                z = Math.random() > 0.5 ? -5 - Math.random() * 25 : ARENA_SIZE + 5 + Math.random() * 25;
-            } else {
-                x = Math.random() > 0.5 ? -5 - Math.random() * 25 : ARENA_SIZE + 5 + Math.random() * 25;
-                z = -20 + Math.random() * (ARENA_SIZE + 40);
-            }
-            
-            const radius = 12 + Math.random() * 30;
-            const height = 25 + Math.random() * 50;
-            const geo = new THREE.ConeGeometry(radius, height, 5 + Math.floor(Math.random() * 3));
-            
-            // Randomize vertices for jagged mountains
-            const pos = geo.attributes.position;
-            for (let j = 0; j < pos.count; j++) {
-                if (pos.getY(j) > 0) continue; // Keep the peak intact
-                pos.setX(j, pos.getX(j) * (0.7 + Math.random() * 0.6));
-                pos.setZ(j, pos.getZ(j) * (0.7 + Math.random() * 0.6));
-            }
-            geo.computeVertexNormals();
-            
-            const mountain = new THREE.Mesh(geo, rockMat);
-            mountain.position.set(x, height / 2 - 5, z);
-            mountain.rotation.y = Math.random() * Math.PI;
-            mountain.castShadow = true;
-            mountain.receiveShadow = true;
-            this.scene.add(mountain);
+    _placeModel(name, x, z, rotY = 0) {
+        const group = new THREE.Group();
+        for (const part of modelParts(name)) {
+            const mesh = new THREE.Mesh(part.geometry, this._mats[part.name]);
+            mesh.castShadow = part.name !== 'Lamp'; mesh.receiveShadow = true;
+            group.add(mesh);
         }
+        group.position.set(x, 0, z); group.rotation.y = rotY;
+        return this._add(group);
     }
 
-    // ========================================================================
-    // Obstacles
-    // ========================================================================
+    _createBridges() { BRIDGES.forEach(b => this._placeModel('bridge', b.x, HALF)); }
+
+    _createRamps() { RAMPS.forEach(r => this._placeModel('ramp', r.x, r.z, r.rotY)); }
+
+    /** Mountain ring outside the invisible wall. */
+    _createWalls() {
+        const rows = [[], [], [], []];
+        for (const it of this.layout.mountains)
+            rows[Math.floor(it.variant * 4)].push({ x: it.x, y: -2, z: it.z, rotY: it.rotY, sx: it.radius, sy: it.height, sz: it.radius, tint: it.tint });
+        rows.forEach((items, i) => this._instances('mountain' + i, items, { shadow: false, material: this._mountainMat }));
+    }
 
     _createObstacles() {
-        const rockMat = new THREE.MeshStandardMaterial({ color: 0x666660, roughness: 0.95, metalness: 0.05 });
-
-        for (let i = 0; i < OBSTACLE_COUNT; i++) {
-            const radius = 1.5 + Math.random() * 2.5;
-            const x = 30 + Math.random() * (ARENA_SIZE - 60);
-            const z = 30 + Math.random() * (ARENA_SIZE - 60);
-            if (Math.abs(z - HALF) < 15) continue;
-
-            const geo = new THREE.DodecahedronGeometry(radius, 1);
-            // Add noise to make it look like a natural boulder
-            const pos = geo.attributes.position;
-            for (let j = 0; j < pos.count; j++) {
-                pos.setXYZ(
-                    j,
-                    pos.getX(j) * (0.8 + Math.random() * 0.4),
-                    pos.getY(j) * (0.8 + Math.random() * 0.4),
-                    pos.getZ(j) * (0.8 + Math.random() * 0.4)
-                );
-            }
-            geo.computeVertexNormals();
-
-            const mesh = new THREE.Mesh(geo, rockMat);
-            mesh.position.set(x, radius * 0.5, z);
-            mesh.rotation.set(Math.random() * Math.PI, Math.random() * Math.PI, 0);
-            mesh.castShadow = true; mesh.receiveShadow = true;
-            this.scene.add(mesh);
-
-            // Keep the physical bounding box for collision detection
-            this.obstacles.push({ mesh: null, box: null, w: radius * 1.8, d: radius * 1.8, x, z });
+        const rows = [[], [], []];
+        for (const { x, z, radius: r, rotY, seed } of this.layout.boulders) {
+            rows[seed % 3].push({ x, z, rotY: rotY * 2, sx: r, sy: r, sz: r, tint: 0.85 + ((seed >>> 8) % 100) / 330 });
+            this._contactSpots.push([x, z, r * 1.6]);
         }
+        rows.forEach((items, i) => this._instances('rock' + i, items));
     }
 
     // ========================================================================
@@ -875,9 +732,9 @@ export class World {
         ctx.lineWidth = 2;
         for (let i = 0; i < 200; i++) {
             ctx.beginPath();
-            ctx.strokeStyle = `rgba(50, 30, 10, ${Math.random() * 0.25 + 0.05})`;
-            const y1 = Math.random() * 512;
-            const y2 = y1 + (Math.random() - 0.5) * 40;
+            ctx.strokeStyle = `rgba(50, 30, 10, ${this.decorRng() * 0.25 + 0.05})`;
+            const y1 = this.decorRng() * 512;
+            const y2 = y1 + (this.decorRng() - 0.5) * 40;
             ctx.moveTo(0, y1);
             ctx.bezierCurveTo(170, y1 + 15, 340, y2 - 15, 512, y2);
             ctx.stroke();
@@ -885,13 +742,15 @@ export class World {
         
         ctx.fillStyle = 'rgba(0,0,0,0.05)';
         for (let i = 0; i < 6000; i++) {
-            ctx.fillRect(Math.random() * 512, Math.random() * 512, 2, Math.random() * 5);
+            ctx.fillRect(this.decorRng() * 512, this.decorRng() * 512, 2, this.decorRng() * 5);
         }
 
         const texture = new THREE.CanvasTexture(canvas);
         texture.wrapS = THREE.RepeatWrapping; texture.wrapT = THREE.RepeatWrapping;
         texture.repeat.set(1, 2);
-        return texture;
+        const own = texture;
+        this._canvasTextures.push(own);
+        return own;
     }
 
     // ========================================================================
@@ -925,7 +784,7 @@ export class World {
     _setupLighting() {
         this._lights = [];
         const t = this.theme;
-        const amb = new THREE.AmbientLight(t.ambientColor, 0.85); // Boosted ambient light
+        const amb = new THREE.AmbientLight(t.ambientColor, 0.35); // low: the studio environment supplies soft fill
         this.scene.add(amb); this._lights.push(amb);
 
         const hemi = new THREE.HemisphereLight(t.ambientColor, 0x333333, 0.65); // Boosted hemi light
@@ -939,9 +798,13 @@ export class World {
         const isMobile = window.innerWidth < 768 || /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
         sun.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
         sun.shadow.camera.near = 1; sun.shadow.camera.far = 600;
-        sun.shadow.camera.left = -HALF; sun.shadow.camera.right = HALF;
-        sun.shadow.camera.top = HALF; sun.shadow.camera.bottom = -HALF;
-        sun.shadow.bias = -0.001;
+        // The shadow map follows the player (see update), so it can be small and sharp.
+        const S = this._shadowSize = 60;
+        sun.shadow.camera.left = -S; sun.shadow.camera.right = S;
+        sun.shadow.camera.top = S; sun.shadow.camera.bottom = -S;
+        sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
+        this._sun = sun; this._sunOffset = this.sunPosition.clone().multiplyScalar(200);
+        sun.shadow.radius = 3; // soft-box style penumbra (PCFShadowMap)
         this.scene.add(sun); this.scene.add(sun.target);
         this._lights.push(sun); this._lights.push(sun.target);
     }
@@ -954,12 +817,26 @@ export class World {
     // Update (call per frame)
     // ========================================================================
 
-    update(delta) {
+    /** @param focus point the player is looking at: shadows are drawn around it */
+    update(delta, focus) {
+        if (focus) {
+            // Move in whole steps so shadow edges don't shimmer.
+            const step = 2, t = this._sun.target.position;
+            t.set(Math.round(focus.x / step) * step, 0, Math.round(focus.z / step) * step);
+            this._sun.position.copy(t).add(this._sunOffset);
+        }
         const t = (this._time = (this._time || 0) + delta);
+        this._lavaMat.uniforms.uTime.value = t;
 
         // ---- Main water flow (scroll along X axis = river direction) ----
         if (this.waterTexture) {
             this.waterTexture.offset.x += delta * 0.25;
+        }
+
+        // ---- Refractive water ripples (High quality) ----
+        if (this._waterNormal) {
+            this._waterNormal.offset.x += delta * 0.12;
+            this._waterNormal.offset.y += delta * 0.02;
         }
 
         // ---- Shimmer layer scrolls diagonally at a different speed ----
@@ -967,72 +844,5 @@ export class World {
             this._shimmerTex.offset.x += delta * 0.18;
             this._shimmerTex.offset.y += delta * 0.06;
         }
-
-        // ---- Caustic lights animate — pulse intensity + gentle drift ----
-        if (this._causticLights) {
-            this._causticLights.forEach((entry, i) => {
-                const { light, baseX, phase } = entry;
-                // Pulsing intensity
-                light.intensity = 0.4 + Math.sin(t * 2.5 + phase) * 0.35;
-                // Subtle Z drift (perpendicular to flow)
-                light.position.z = (ARENA_SIZE / 2) + Math.sin(t * 1.2 + phase) * 2;
-                // Y bob
-                light.position.y = 1.2 + Math.abs(Math.sin(t * 3 + phase)) * 0.6;
-            });
-        }
-    }
-
-    // ========================================================================
-    // Collision helpers
-    // ========================================================================
-
-    clampToArena(pos, margin = 2) {
-        pos.x = Math.max(margin, Math.min(ARENA_SIZE - margin, pos.x));
-        pos.z = Math.max(margin, Math.min(ARENA_SIZE - margin, pos.z));
-    }
-
-    checkObstacleCollision(pos, radius) {
-        for (const obs of this.obstacles) {
-            const dx = pos.x - obs.x, dz = pos.z - obs.z;
-            const halfW = obs.w / 2 + radius, halfD = obs.d / 2 + radius;
-            if (Math.abs(dx) < halfW && Math.abs(dz) < halfD) {
-                const overlapX = halfW - Math.abs(dx), overlapZ = halfD - Math.abs(dz);
-                return overlapX < overlapZ ? { x: Math.sign(dx) * overlapX, z: 0 } : { x: 0, z: Math.sign(dz) * overlapZ };
-            }
-        }
-        return null;
-    }
-
-    checkPitCollision(pos) {
-        for (const pit of this.pits) {
-            const dx = pos.x - pit.x, dz = pos.z - pit.z;
-            if (Math.sqrt(dx * dx + dz * dz) < pit.radius) return pit;
-        }
-        return null;
-    }
-
-    checkRiverCollision(pos) {
-        for (const r of this.rivers) {
-            if (pos.x >= r.x1 && pos.x <= r.x2 && pos.z >= r.z1 && pos.z <= r.z2) {
-                // On a bridge = safe
-                if (Math.abs(pos.x - 80) < 6 || Math.abs(pos.x - 220) < 6) return false;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    checkRamp(pos) {
-        for (const ramp of this.ramps) {
-            const dx = Math.abs(pos.x - ramp.x);
-            const dz = Math.abs(pos.z - ramp.z);
-            if (dx < ramp.w / 2 && dz < ramp.d / 2) {
-                let localZ = (ramp.rotY === 0) ? (pos.z - ramp.z) : (ramp.z - pos.z);
-                let progress = (localZ + ramp.d / 2) / ramp.d;
-                progress = Math.max(0, Math.min(1, progress));
-                return progress * ramp.height;
-            }
-        }
-        return 0;
     }
 }

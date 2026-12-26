@@ -1,0 +1,277 @@
+// ============================================================================
+// physics.mjs — The driving simulation (Rapier rigid bodies + raycast wheels).
+// The server runs it as the authority; each browser runs the same code to
+// predict its own car, so steering feels instant whatever the network lag.
+//
+// Fixed step only: call step() exactly TICK_RATE times per simulated second.
+// A car's origin is the ground point under its centre, +z is forward.
+// ============================================================================
+import { ARENA_SIZE, ARENA_MARGIN, HALF, RIVER, BRIDGES, RAMPS } from './layout.mjs';
+import { vehicleSpec, wheelLayout } from './vehicles.mjs';
+
+export const TICK_RATE = 60;
+export const DT = 1 / TICK_RATE;
+export const GRAVITY = 18;              // stronger than Earth: keeps the small arena punchy
+
+const NEUTRAL = Object.freeze({ throttle: 0, steer: 0 });
+const STEER_RATE = 5.5;                 // rad/s the front wheels can swing
+const FLIP_SECONDS = 1.4;               // upside down this long → set back on its wheels
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+/** Turn anything a client sends into a safe input. */
+export function cleanInput(i) {
+    const n = (v) => (Number.isFinite(v) ? clamp(v, -1, 1) : 0);
+    return i ? { throttle: n(i.throttle), steer: n(i.steer) } : NEUTRAL;
+}
+
+const yawQuat = (yaw) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
+function rotate(q, x, y, z) {
+    const tx = 2 * (q.y * z - q.z * y), ty = 2 * (q.z * x - q.x * z), tz = 2 * (q.x * y - q.y * x);
+    return { x: x + q.w * tx + q.y * tz - q.z * ty, y: y + q.w * ty + q.z * tx - q.x * tz, z: z + q.w * tz + q.x * ty - q.y * tx };
+}
+
+export class ArenaPhysics {
+    /** @param RAPIER initialised rapier module  @param layout from buildLayout(seed) */
+    constructor(RAPIER, layout) {
+        this.R = RAPIER;
+        this.layout = layout;
+        this.world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
+        this.world.timestep = DT;
+        this.events = new RAPIER.EventQueue(true);
+        this.cars = new Map();          // id → car
+        this._byCollider = new Map();   // collider handle → car
+        this._buildArena();
+    }
+
+    // ---- Static arena ------------------------------------------------------
+
+    _buildArena() {
+        const { ColliderDesc } = this.R;
+        const box = (x1, x2, y1, y2, z1, z2, friction = 0.6) => this.world.createCollider(
+            ColliderDesc.cuboid((x2 - x1) / 2, (y2 - y1) / 2, (z2 - z1) / 2)
+                .setTranslation((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2).setFriction(friction));
+        const S = ARENA_SIZE, M = ARENA_MARGIN;
+
+        box(-60, S + 60, -8, 0, -60, RIVER.z1);                         // north bank
+        box(-60, S + 60, -8, 0, RIVER.z2, S + 60);                      // south bank
+        box(-60, S + 60, -8, RIVER.bedY, RIVER.z1, RIVER.z2);           // river bed
+        box(-40, M, -8, 60, -40, S + 40, 0.05); box(S - M, S + 40, -8, 60, -40, S + 40, 0.05);
+        box(-40, S + 40, -8, 60, -40, M, 0.05); box(-40, S + 40, -8, 60, S - M, S + 40, 0.05);
+
+        for (const b of BRIDGES) {
+            box(b.x - b.w / 2, b.x + b.w / 2, -0.5, 0, RIVER.z1, RIVER.z2);
+            for (const side of [-1, 1]) {
+                const rx = b.x + side * (b.w / 2 - 0.2);
+                box(rx - 0.2, rx + 0.2, 0, 0.75, HALF - b.len / 2, HALF + b.len / 2, 0.1);
+            }
+        }
+        for (const r of RAMPS) {
+            const w = r.w / 2, d = r.d / 2, q = yawQuat(r.rotY);
+            const hull = new Float32Array([-w, 0, -d, w, 0, -d, -w, 0, d, w, 0, d, -w, r.height, d, w, r.height, d]);
+            this.world.createCollider(ColliderDesc.convexHull(hull).setTranslation(r.x, 0, r.z).setRotation(q).setFriction(0.6));
+        }
+        for (const b of this.layout.boulders)
+            this.world.createCollider(ColliderDesc.ball(b.radius * 0.95).setTranslation(b.x, b.radius * 0.5, b.z).setFriction(0.4));
+        for (const t of this.layout.trees)
+            this.world.createCollider(ColliderDesc.cylinder(t.height / 2, t.trunkRadius * 1.1).setTranslation(t.x, t.height / 2, t.z).setFriction(0.3));
+    }
+
+    // ---- Cars --------------------------------------------------------------
+
+    addCar(id, type, x, z, yaw = 0) {
+        this.removeCar(id);
+        const { RigidBodyDesc, ColliderDesc, ActiveEvents } = this.R;
+        const s = vehicleSpec(type), m = s.mass, hL = s.bodyL / 2, hW = s.bodyW / 2;
+
+        const inertia = {                                   // solid box, a little lazy in roll
+            x: m / 12 * (s.bodyL ** 2 + 1.0) * 1.1, y: m / 12 * (s.bodyL ** 2 + s.bodyW ** 2) * 1.15,
+            z: m / 12 * (s.bodyW ** 2 + 1.0) * 1.6
+        };
+        const body = this.world.createRigidBody(RigidBodyDesc.dynamic()
+            .setTranslation(x, 0.05, z).setRotation(yawQuat(yaw))
+            .setAdditionalMassProperties(m, { x: 0, y: s.comY, z: 0 }, inertia, { x: 0, y: 0, z: 0, w: 1 })
+            .setLinearDamping(0.02).setAngularDamping(0.7).setCanSleep(false).setCcdEnabled(true));
+
+        // Body shell: chamfered nose and tail so ramps don't snag it.
+        const y0 = 0.36, y1 = 0.62, y2 = 0.36 + s.bodyH, y3 = y2 + s.cabinH, yTop = Math.max(y2, 1.05), pts = [];
+        for (const sx of [-1, 1]) pts.push(
+            sx * hW, y0, hL - 0.75, sx * hW, y0, -hL + 0.5, sx * hW, y1, hL + 0.55, sx * hW, y1, -hL,
+            sx * hW, yTop, hL + 0.5, sx * hW, yTop, -hL,       // upright bull-bar: shoves, never scoops
+            sx * hW * 0.8, y3, hL * 0.25, sx * hW * 0.8, y3, -hL * 0.6);
+        const collider = this.world.createCollider(ColliderDesc.convexHull(new Float32Array(pts))
+            .setDensity(0).setFriction(0.25).setRestitution(0.18).setActiveEvents(ActiveEvents.COLLISION_EVENTS), body);
+
+        const v = this.world.createVehicleController(body);
+        v.indexUpAxis = 1; v.setIndexForwardAxis = 2;
+        const sag = GRAVITY / (4 * s.stiffness), rest = s.travel, damp = 2 * Math.sqrt(s.stiffness);
+        wheelLayout(s).forEach((w, i) => {
+            v.addWheel({ x: w.x, y: s.wheelR + rest - sag, z: w.z }, { x: 0, y: -1, z: 0 }, { x: -1, y: 0, z: 0 }, rest, s.wheelR);
+            v.setWheelSuspensionStiffness(i, s.stiffness);
+            v.setWheelSuspensionCompression(i, damp * 0.38);
+            v.setWheelSuspensionRelaxation(i, damp * 0.5);
+            v.setWheelMaxSuspensionTravel(i, s.travel * 0.9);
+            v.setWheelMaxSuspensionForce(i, m * GRAVITY * 3);
+            v.setWheelFrictionSlip(i, w.front ? s.grip * 0.97 : s.grip * 1.06);   // mild, safe understeer
+            v.setWheelSideFrictionStiffness(i, 1.0);
+        });
+
+        const car = { id, type, spec: s, body, collider, vehicle: v, input: NEUTRAL, steer: 0, flipped: 0, enabled: true,
+                      prevVel: { x: 0, y: 0, z: 0 }, wheelBase: s.bodyL * 0.7, fresh: true };
+        this.cars.set(id, car);
+        this._byCollider.set(collider.handle, car);
+        return car;
+    }
+
+    removeCar(id) {
+        const car = this.cars.get(id);
+        if (!car) return;
+        this._byCollider.delete(car.collider.handle);
+        this.world.removeVehicleController(car.vehicle);
+        this.world.removeRigidBody(car.body);
+        this.cars.delete(id);
+    }
+
+    placeCar(id, x, z, yaw = 0, y = 0.05) {
+        const car = this.cars.get(id);
+        if (!car) return;
+        car.body.setTranslation({ x, y, z }, true); car.body.setRotation(yawQuat(yaw), true);
+        car.body.setLinvel({ x: 0, y: 0, z: 0 }, true); car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+        car.steer = 0; car.flipped = 0; car.input = NEUTRAL;
+    }
+
+    /** Take a wreck out of the simulation (or bring it back). */
+    setEnabled(id, on) {
+        const car = this.cars.get(id);
+        if (!car || car.enabled === on) return;
+        car.enabled = on; car.body.setEnabled(on); car.input = NEUTRAL;
+    }
+
+    setInput(id, input) {
+        const car = this.cars.get(id);
+        if (car) car.input = input;
+    }
+
+    // ---- Simulation --------------------------------------------------------
+
+    _drive(car) {
+        const { spec: s, body, vehicle: v, input } = car;
+        const q = body.rotation(), vel = body.linvel(), fwd = rotate(q, 0, 0, 1);
+        const speed = vel.x * fwd.x + vel.y * fwd.y + vel.z * fwd.z, abs = Math.abs(speed);
+        car.speed = speed;
+
+        // Engine: full torque low down, constant power above ~40 % of top speed.
+        const knee = s.maxSpeed * 0.4;
+        let force = 0, brake = 0;
+        if (input.throttle > 0) {
+            if (speed < -1) brake = s.brake * input.throttle;
+            else force = s.mass * s.accel * Math.min(1, knee / Math.max(abs, 0.1)) * input.throttle;
+        } else if (input.throttle < 0) {
+            if (speed > 1) brake = s.brake * -input.throttle;
+            else if (speed > -s.maxSpeed * 0.3) force = s.mass * s.accel * 0.55 * input.throttle;
+        } else brake = abs < 0.6 ? 3 : 1.4;                 // engine braking; hold still when stopped
+
+        // Steering: the lock shrinks with speed to what the tyres can hold.
+        const lock = Math.min(0.58, Math.atan(car.wheelBase * s.grip * GRAVITY * 0.8 / Math.max(abs * abs, 1)));
+        const want = input.steer * lock, d = STEER_RATE * DT * 0.6;
+        car.steer += clamp(want - car.steer, -d, d);
+
+        for (let i = 0; i < 4; i++) {
+            v.setWheelSteering(i, i < 2 ? car.steer : 0);
+            v.setWheelEngineForce(i, force / 4);
+            v.setWheelBrake(i, s.mass * brake * (i < 2 ? 0.3 : 0.2) * DT);
+        }
+
+        // Air drag balances the engine exactly at top speed.
+        const total = Math.hypot(vel.x, vel.y, vel.z);
+        if (total > 1) {
+            const k = s.mass * s.accel * knee / s.maxSpeed ** 3 * total * DT;
+            body.applyImpulse({ x: -vel.x * k, y: 0, z: -vel.z * k }, true);
+        }
+
+        // Rolled over and stuck → put it back on its wheels.
+        const up = rotate(q, 0, 1, 0);
+        car.flipped = up.y < 0.35 && total < 4 ? car.flipped + DT : 0;
+        if (car.flipped > FLIP_SECONDS) {
+            const p = body.translation();
+            this.placeCar(car.id, p.x, p.z, Math.atan2(fwd.x, fwd.z), Math.max(p.y, 0) + 0.8);
+        }
+    }
+
+    /**
+     * Advance one tick.
+     * @returns {{ impacts: {a, b, speedA, speedB, closing}[], hazards: {id, type}[] }}
+     *   impacts — chassis touched something (b = null: scenery). speedA/speedB =
+     *             how fast each was moving towards the other.
+     */
+    step() {
+        for (const car of this.cars.values()) {
+            if (!car.enabled) continue;
+            this._drive(car);
+            car.vehicle.updateVehicle(DT);
+            const v = car.body.linvel();
+            car.prevVel.x = v.x; car.prevVel.y = v.y; car.prevVel.z = v.z;
+        }
+        this.world.step(this.events);
+        // Rapier 0.21 leaves a body frozen if it is created after the world has begun
+        // running. Switching it off and on again after its first step brings it to life.
+        for (const c of this.cars.values()) if (c.fresh) {
+            c.fresh = false;
+            if (c.enabled) { c.body.setEnabled(false); c.body.setEnabled(true); }
+        }
+
+        const impacts = [];
+        this.events.drainCollisionEvents((h1, h2, started) => {
+            if (!started) return;
+            let a = this._byCollider.get(h1), b = this._byCollider.get(h2);
+            if (!a) { a = b; b = null; }
+            if (!a) return;
+            if (!b) {
+                const v = a.body.linvel(), p = a.prevVel;
+                impacts.push({ a: a.id, b: null, speedA: Math.hypot(v.x - p.x, v.z - p.z), speedB: 0, closing: Math.hypot(v.x - p.x, v.z - p.z) });
+                return;
+            }
+            const pa = a.body.translation(), pb = b.body.translation();
+            const dx = pb.x - pa.x, dz = pb.z - pa.z, len = Math.hypot(dx, dz) || 1;
+            const speedA = (a.prevVel.x * dx + a.prevVel.z * dz) / len, speedB = -(b.prevVel.x * dx + b.prevVel.z * dz) / len;
+            impacts.push({ a: a.id, b: b.id, speedA, speedB, closing: speedA + speedB });
+        });
+
+        const hazards = [];
+        for (const car of this.cars.values()) {
+            if (!car.enabled) continue;
+            const p = car.body.translation();
+            if (!Number.isFinite(p.x + p.y + p.z) || p.y < -20) { this.placeCar(car.id, HALF, 60); continue; }
+            if (p.y < -0.9 && p.z > RIVER.z1 - 2 && p.z < RIVER.z2 + 2) hazards.push({ id: car.id, type: 'river' });
+            else if (p.y < 0.6 && this.layout.pits.some(h => Math.hypot(p.x - h.x, p.z - h.z) < h.radius * 0.85)) hazards.push({ id: car.id, type: 'pit' });
+        }
+        return { impacts, hazards };
+    }
+
+    // ---- State (for networking) --------------------------------------------
+
+    getState(id) {
+        const car = this.cars.get(id);
+        if (!car) return null;
+        const p = car.body.translation(), q = car.body.rotation(), v = car.body.linvel(), w = car.body.angvel();
+        return { p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: [v.x, v.y, v.z], w: [w.x, w.y, w.z], steer: car.steer };
+    }
+
+    setState(id, s) {
+        const car = this.cars.get(id);
+        if (!car) return;
+        car.body.setTranslation({ x: s.p[0], y: s.p[1], z: s.p[2] }, true);
+        car.body.setRotation({ x: s.q[0], y: s.q[1], z: s.q[2], w: s.q[3] }, true);
+        car.body.setLinvel({ x: s.v[0], y: s.v[1], z: s.v[2] }, true);
+        if (s.w) car.body.setAngvel({ x: s.w[0], y: s.w[1], z: s.w[2] }, true);
+        car.steer = s.steer;
+    }
+
+    /** Per-wheel visual data: suspension drop from rest pose (m), roll angle, contact. */
+    wheelState(id, i) {
+        const car = this.cars.get(id), s = car.spec;
+        const len = car.vehicle.wheelSuspensionLength(i) ?? s.travel;
+        return { drop: (s.travel - GRAVITY / (4 * s.stiffness)) - len, spin: car.vehicle.wheelRotation(i) || 0, contact: car.vehicle.wheelIsInContact(i) };
+    }
+
+    dispose() { this.events.free(); this.world.free(); this.cars.clear(); this._byCollider.clear(); }
+}

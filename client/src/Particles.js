@@ -3,51 +3,73 @@
 // ============================================================================
 import * as THREE from 'three';
 
-const MAX_PARTICLES   = 800;  // absolute hard cap — all types combined
+const MAX_PARTICLES   = 700;  // absolute hard cap — all types combined
 const MAX_COINS       = 30;   // coins use separate mesh array (need physics/collect)
 
 // ---- Particle types ----
-const TYPE_COLLISION  = 0;
-const TYPE_DUST       = 1;
-const TYPE_EXHAUST    = 2;
-const TYPE_EXPLOSION  = 3;
+// from/to: size in metres over life; fall: gravity m/s²; drag: 1/s; glow > 0 = fire/sparks (HDR, feeds bloom)
+const KINDS = {
+    dust:   { from: 0.35, to: 1.9,  alpha: 0.34, fall: 0.4,  drag: 2.2, glow: 0 },
+    fumes:  { from: 0.12, to: 0.75, alpha: 0.30, fall: -0.8, drag: 1.5, glow: 0 },
+    smoke:  { from: 0.9,  to: 4.4,  alpha: 0.60, fall: -1.6, drag: 1.6, glow: 0 },
+    fire:   { from: 0.7,  to: 2.6,  alpha: 0.95, fall: -2.0, drag: 3.0, glow: 3.2 },
+    spark:  { from: 0.16, to: 0.03, alpha: 1.0,  fall: 15,   drag: 0.4, glow: 5.0 },
+    debris: { from: 0.42, to: 0.22, alpha: 1.0,  fall: 15,   drag: 0.1, glow: 0 }
+};
+const KIND = Object.values(KINDS);
+Object.keys(KINDS).forEach((k, i) => { KINDS[k].id = i; });
+const rnd = (a, b) => a + Math.random() * (b - a);
+const spread = (v) => (Math.random() - 0.5) * 2 * v;
+
+/** Soft, slightly ragged puffs; premultiplied so smoke covers and fire adds light. */
+function puffMaterial() {
+    return new THREE.ShaderMaterial({
+        uniforms: { uScale: { value: 500 } },
+        transparent: true, depthWrite: false,
+        blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor,
+        vertexShader: `attribute vec3 tint; attribute vec4 look; uniform float uScale; varying vec3 vTint; varying vec3 vLook;
+            void main() { vec4 mv = modelViewMatrix * vec4(position, 1.); gl_Position = projectionMatrix * mv;
+                gl_PointSize = min(look.x * uScale / max(.1, -mv.z), 420.); vTint = tint; vLook = look.yzw; }`,
+        fragmentShader: `varying vec3 vTint; varying vec3 vLook;   // look: alpha, glow, random
+            void main() { vec2 p = gl_PointCoord * 2. - 1.; float a = atan(p.y, p.x), r = length(p);
+                float edge = .82 + .10 * sin(a * 3. + vLook.z * 40.) + .06 * sin(a * 7. - vLook.z * 90.);
+                float d = smoothstep(edge, edge * .15, r); if (d < .01) discard;
+                float alpha = d * vLook.x; vec3 c = vTint * (vLook.y > 0. ? vLook.y * (.35 + d) : .72 + .38 * -p.y);
+                gl_FragColor = vec4(c * alpha, vLook.y > 0. ? alpha * .35 : alpha);
+                #include <tonemapping_fragment>
+                #include <colorspace_fragment>
+            }`
+    });
+}
+
+const _viewport = new THREE.Vector4();
 
 export class ParticleSystem {
     constructor(scene) {
         this.scene = scene;
 
-        // ---- GPU point sprites ----
-        this._positions  = new Float32Array(MAX_PARTICLES * 3);
-        this._colors     = new Float32Array(MAX_PARTICLES * 3);
-        this._sizes      = new Float32Array(MAX_PARTICLES);
-        this._alphas     = new Float32Array(MAX_PARTICLES);  // for shader
-
-        // CPU-side state (no per-particle mesh objects)
-        this._vx = new Float32Array(MAX_PARTICLES);
-        this._vy = new Float32Array(MAX_PARTICLES);
-        this._vz = new Float32Array(MAX_PARTICLES);
-        this._age      = new Float32Array(MAX_PARTICLES);
-        this._lifetime = new Float32Array(MAX_PARTICLES);
-        this._active   = new Uint8Array(MAX_PARTICLES);       // 0=free, 1=active
-        this._type     = new Uint8Array(MAX_PARTICLES);
-        this._count    = 0; // next-free hint
+        this.dustTint = [0.36, 0.29, 0.21];     // set per arena theme
+        const n = MAX_PARTICLES;
+        this._positions = new Float32Array(n * 3);
+        this._tints = new Float32Array(n * 3);
+        this._look = new Float32Array(n * 4);   // size, alpha, glow, random
+        this._vel = new Float32Array(n * 3);
+        this._age = new Float32Array(n);
+        this._life = new Float32Array(n);       // 0 = free slot
+        this._kind = new Uint8Array(n);
+        this._scale = new Float32Array(n);
+        this._next = 0;
 
         const geo = new THREE.BufferGeometry();
         geo.setAttribute('position', new THREE.BufferAttribute(this._positions, 3));
-        geo.setAttribute('color',    new THREE.BufferAttribute(this._colors,    3));
-        geo.setAttribute('size',     new THREE.BufferAttribute(this._sizes,     1));
-
-        const mat = new THREE.PointsMaterial({
-            size: 0.5,
-            vertexColors: true,
-            transparent: true,
-            opacity: 1,
-            depthWrite: false,
-            sizeAttenuation: true,
-        });
-
-        this._points = new THREE.Points(geo, mat);
+        geo.setAttribute('tint', new THREE.BufferAttribute(this._tints, 3));
+        geo.setAttribute('look', new THREE.BufferAttribute(this._look, 4));
+        this._points = new THREE.Points(geo, puffMaterial());
         this._points.frustumCulled = false;
+        this._points.renderOrder = 5;
+        this._points.onBeforeRender = (renderer, _s, camera) => {
+            this._points.material.uniforms.uScale.value = renderer.getCurrentViewport(_viewport).w * 0.5 * camera.projectionMatrix.elements[5];
+        };
         scene.add(this._points);
 
         // ---- Coins: server-authoritative. Keyed by the server's coin id;
@@ -56,138 +78,62 @@ export class ParticleSystem {
 
         // ---- Blast shockwaves (expanding ring + flash light) ----
         this._blasts = []; // { ring, light, age, life }
+        // One reusable flash light: adding lights on the fly would rebuild every shader.
+        this._flash = new THREE.PointLight(0xff8822, 0, 45);
+        scene.add(this._flash);
     }
 
     // -------------------------------------------------------------------------
     // Internal helpers
     // -------------------------------------------------------------------------
 
-    _alloc() {
-        // Find a free slot — linear scan with wrap
-        const n = MAX_PARTICLES;
-        for (let i = 0; i < n; i++) {
-            const idx = (this._count + i) % n;
-            if (!this._active[idx]) {
-                this._count = (idx + 1) % n;
-                return idx;
-            }
-        }
-        return -1; // pool full, drop particle
-    }
-
-    _spawn(x, y, z, vx, vy, vz, r, g, b, size, lifetime, type) {
-        const i = this._alloc();
-        if (i < 0) return;
-        this._active[i]   = 1;
-        this._type[i]     = type;
-        this._age[i]      = 0;
-        this._lifetime[i] = lifetime;
-        this._positions[i*3]   = x;
-        this._positions[i*3+1] = y;
-        this._positions[i*3+2] = z;
-        this._vx[i] = vx; this._vy[i] = vy; this._vz[i] = vz;
-        this._colors[i*3]   = r;
-        this._colors[i*3+1] = g;
-        this._colors[i*3+2] = b;
-        this._sizes[i] = size;
-        this._alphas[i] = 1;
+    _spawn(kind, x, y, z, vx, vy, vz, tint, life, scale = 1) {
+        let i = this._next;                     // ring buffer: the oldest slot is reused when full
+        this._next = (i + 1) % MAX_PARTICLES;
+        this._kind[i] = kind.id; this._age[i] = 0; this._life[i] = life; this._scale[i] = scale;
+        this._positions.set([x, y, z], i * 3); this._vel.set([vx, vy, vz], i * 3); this._tints.set(tint, i * 3);
+        this._look[i * 4 + 3] = Math.random();
     }
 
     // -------------------------------------------------------------------------
-    // Public spawn API — matches original interface
+    // Effects
     // -------------------------------------------------------------------------
 
-    spawnCollision(position, intensity = 1) {
-        const count = Math.floor(8 + intensity * 6);
-        for (let i = 0; i < count; i++) {
-            const colors = [[1,0.4,0],[1,0.7,0],[1,0.2,0],[1,1,0],[1,0.55,0]];
-            const [r,g,b] = colors[Math.floor(Math.random() * colors.length)];
-            const speed = 3 + Math.random() * 7 * intensity;
-            this._spawn(
-                position.x + (Math.random()-0.5)*1.5,
-                position.y + 0.5 + Math.random()*0.5,
-                position.z + (Math.random()-0.5)*1.5,
-                (Math.random()-0.5)*speed, Math.random()*speed*0.7+2, (Math.random()-0.5)*speed,
-                r, g, b,
-                0.5 + Math.random()*0.5,
-                0.1 + Math.random()*0.15, // IMMEDIATELY: 0.1-0.25s
-                TYPE_COLLISION
-            );
+    /** Metal on metal: a fan of sparks and a little dust. */
+    spawnCollision(p, intensity = 1) {
+        for (let i = 0, n = 10 + intensity * 12; i < n; i++) {
+            const v = 4 + Math.random() * 8 * intensity;
+            this._spawn(KINDS.spark, p.x + spread(0.4), p.y + spread(0.3), p.z + spread(0.4), spread(v), Math.random() * v * 0.8 + 1.5, spread(v), [1, rnd(0.45, 0.8), 0.2], rnd(0.25, 0.7));
         }
+        for (let i = 0; i < 4 * intensity; i++) this._spawn(KINDS.dust, p.x + spread(0.7), 0.4, p.z + spread(0.7), spread(3), rnd(0.5, 2), spread(3), this.dustTint, rnd(0.5, 0.9));
     }
 
-    spawnDust(position, _direction, speed) {
+    spawnDust(p, _direction, speed) {
         if (speed < 15) return;
-        for (let i = 0; i < 2; i++) {
-            const g = 0.45 + Math.random()*0.2;
-            this._spawn(
-                position.x + (Math.random()-0.5)*0.8,
-                0.15,
-                position.z + (Math.random()-0.5)*0.8,
-                (Math.random()-0.5)*3, Math.random()*2.5+0.8, (Math.random()-0.5)*3,
-                g, g, g,
-                0.4 + Math.random()*0.3,
-                0.18 + Math.random()*0.12,  // SHORT: 0.18-0.3s
-                TYPE_DUST
-            );
+        const k = rnd(0.8, 1.15);
+        this._spawn(KINDS.dust, p.x + spread(0.25), 0.2, p.z + spread(0.25), spread(1.2), rnd(0.4, 1.4), spread(1.2), this.dustTint.map(c => c * k), rnd(0.5, 1.0), Math.min(1.5, 0.6 + speed / 90));
+    }
+
+    spawnExhaustSmoke(p, scale = 1) {
+        const g = rnd(0.10, 0.18);
+        this._spawn(KINDS.fumes, p.x, p.y, p.z, spread(0.4), rnd(0.3, 0.9), spread(0.4), [g, g, g * 1.05], rnd(0.4, 0.8), scale);
+    }
+
+    spawnExplosion(p, scale = 1) {
+        for (let i = 0; i < 26 * scale; i++) {
+            const v = rnd(2, 11) * scale;
+            this._spawn(KINDS.fire, p.x + spread(0.8), p.y + rnd(0, 1), p.z + spread(0.8), spread(v), rnd(1, 7) * scale, spread(v), [1, rnd(0.25, 0.6), rnd(0.03, 0.12)], rnd(0.3, 0.75), scale);
+        }
+        for (let i = 0; i < 14 * scale; i++) {
+            const g = rnd(0.03, 0.10);
+            this._spawn(KINDS.smoke, p.x + spread(1), p.y + rnd(0.3, 1.5), p.z + spread(1), spread(4), rnd(2, 6), spread(4), [g, g, g], rnd(1.0, 2.2), scale);
+        }
+        for (let i = 0; i < 22 * scale; i++) {
+            const v = rnd(6, 18);
+            this._spawn(KINDS.spark, p.x, p.y + 0.5, p.z, spread(v), rnd(3, 12), spread(v), [1, rnd(0.4, 0.8), 0.15], rnd(0.5, 1.2), 1.4);
         }
     }
 
-    spawnExhaustSmoke(position, scale = 1) {
-        const gray = 0.05 + Math.random()*0.08;
-        this._spawn(
-            position.x + (Math.random()-0.5)*0.1,
-            position.y + (Math.random()-0.5)*0.1,
-            position.z + (Math.random()-0.5)*0.1,
-            (Math.random()-0.5)*0.6, 2.5+Math.random()*2.0, (Math.random()-0.5)*0.6, // faster upward
-            gray, gray, gray,
-            (0.5 + Math.random()*0.4) * scale,
-            0.05 + Math.random()*0.05,  // IMMEDIATELY: 0.05-0.1s
-            TYPE_EXHAUST
-        );
-    }
-
-    spawnExplosion(position, scale = 1) {
-        const expColors = [[1,0.13,0],[1,0.33,0],[1,0.53,0],[1,0.8,0],[1,1,0],[0.65,0,0],[1,0.65,0]];
-        // Fire particles
-        const fireCount = Math.floor(35 * scale);
-        for (let i = 0; i < fireCount; i++) {
-            const [r,g,b] = expColors[Math.floor(Math.random() * expColors.length)];
-            const speed = (5 + Math.random()*15) * scale;
-            this._spawn(
-                position.x + (Math.random()-0.5)*2*scale,
-                position.y + 0.5 + Math.random()*1,
-                position.z + (Math.random()-0.5)*2*scale,
-                (Math.random()-0.5)*speed, Math.random()*speed*0.8+4, (Math.random()-0.5)*speed,
-                r, g, b,
-                0.6 + Math.random()*0.7,
-                0.15 + Math.random()*0.15, // IMMEDIATELY: 0.15-0.3s
-                TYPE_EXPLOSION
-            );
-        }
-        // Smoke
-        const smokeCount = Math.floor(12 * scale);
-        for (let i = 0; i < smokeCount; i++) {
-            const gv = 0.25 + Math.random()*0.15;
-            const speed2 = (2 + Math.random()*4) * scale;
-            this._spawn(
-                position.x + (Math.random()-0.5)*2*scale,
-                position.y + 0.8,
-                position.z + (Math.random()-0.5)*2*scale,
-                (Math.random()-0.5)*speed2, 1+Math.random()*3, (Math.random()-0.5)*speed2,
-                gv, gv, gv,
-                0.9 + Math.random()*0.6,
-                0.2 + Math.random()*0.15, // IMMEDIATELY: 0.2-0.35s
-                TYPE_EXHAUST
-            );
-        }
-    }
-
-    /**
-     * spawnBlast — A dramatic explosion for hazard deaths: a big fireball,
-     * flung debris, an expanding ground shockwave ring, and a brief flash of
-     * light. Used when a vehicle is destroyed by a pit or the river.
-     */
     spawnBlast(position, scale = 1.8) {
         // Core fireball + smoke
         this.spawnExplosion(position, scale);
@@ -196,22 +142,20 @@ export class ParticleSystem {
         const debrisCount = Math.floor(14 * scale);
         for (let i = 0; i < debrisCount; i++) {
             const speed = (6 + Math.random()*14) * scale;
-            const c = 0.12 + Math.random()*0.1;
-            this._spawn(
-                position.x, (position.y || 0.5) + 0.3, position.z,
-                (Math.random()-0.5)*speed, Math.random()*speed*0.6+7, (Math.random()-0.5)*speed,
-                c, c*0.75, c*0.55,
-                0.4 + Math.random()*0.4,
-                0.45 + Math.random()*0.3,
-                TYPE_EXPLOSION
-            );
+            const c = 0.05 + Math.random() * 0.06;
+            this._spawn(KINDS.debris, position.x, (position.y || 0.5) + 0.3, position.z,
+                (Math.random() - 0.5) * speed, Math.random() * speed * 0.6 + 7, (Math.random() - 0.5) * speed,
+                [c, c * 0.8, c * 0.65], rnd(0.7, 1.4));
         }
 
         // Ground shockwave ring
-        const ringGeo = new THREE.RingGeometry(0.5, 0.9, 32);
+        const ringGeo = new THREE.RingGeometry(0.35, 1, 40, 4);
+        const fade = [0, 0.25, 0.8, 1, 0], rgba = new Float32Array(ringGeo.attributes.position.count * 4);
+        for (let v = 0; v < rgba.length / 4; v++) rgba.set([1, 1, 1, fade[Math.floor(v / 41)]], v * 4);
+        ringGeo.setAttribute('color', new THREE.BufferAttribute(rgba, 4));
         const ringMat = new THREE.MeshBasicMaterial({
-            color: 0xffcc55, transparent: true, opacity: 0.85,
-            side: THREE.DoubleSide, depthWrite: false
+            color: 0xffc890, vertexColors: true, transparent: true, opacity: 0.5,
+            side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false
         });
         const ring = new THREE.Mesh(ringGeo, ringMat);
         ring.rotation.x = -Math.PI / 2;
@@ -219,9 +163,9 @@ export class ParticleSystem {
         this.scene.add(ring);
 
         // Brief flash of light
-        const light = new THREE.PointLight(0xff8822, 7, 45);
+        const light = this._flash;
+        light.intensity = 7;
         light.position.set(position.x, 2.5, position.z);
-        this.scene.add(light);
 
         this._blasts.push({ ring, light, age: 0, life: 0.6 });
     }
@@ -297,51 +241,24 @@ export class ParticleSystem {
 
     update(delta) {
         const dt = Math.min(delta, 0.05);
-        let needsUpdate = false;
-
         for (let i = 0; i < MAX_PARTICLES; i++) {
-            if (!this._active[i]) {
-                // Make sure dead particles are invisible (position them far away)
-                this._sizes[i] = 0;
-                this._positions[i*3+1] = -9999;
-                continue;
-            }
-
+            const l = i * 4;
+            if (!this._life[i]) continue;
             this._age[i] += dt;
-            const t  = this._age[i] / this._lifetime[i];
+            const t = this._age[i] / this._life[i], k = KIND[this._kind[i]], p = i * 3;
+            if (t >= 1) { this._life[i] = 0; this._look[l] = this._look[l + 1] = 0; continue; }
 
-            if (t >= 1) {
-                this._active[i] = 0;
-                this._sizes[i]  = 0;
-                this._positions[i*3+1] = -9999;
-                needsUpdate = true;
-                continue;
-            }
+            const slow = Math.max(0, 1 - k.drag * dt);
+            this._vel[p] *= slow; this._vel[p + 2] *= slow;
+            this._vel[p + 1] = this._vel[p + 1] * slow - k.fall * dt;
+            for (let a = 0; a < 3; a++) this._positions[p + a] += this._vel[p + a] * dt;
+            if (this._positions[p + 1] < 0.08 && k.fall > 1) { this._positions[p + 1] = 0.08; this._vel[p + 1] *= -0.3; }
 
-            // Move
-            this._positions[i*3]   += this._vx[i] * dt;
-            this._positions[i*3+1] += this._vy[i] * dt;
-            this._positions[i*3+2] += this._vz[i] * dt;
-
-            // Gravity (exhaust rises fast then falls, others fall)
-            if (this._type[i] === TYPE_EXHAUST) {
-                this._vy[i] -= 4 * dt; // buoyancy loss — smoke slows as it rises
-            } else {
-                this._vy[i] -= 15 * dt;
-            }
-
-            // Bounce off ground
-            if (this._positions[i*3+1] < 0.05) {
-                this._positions[i*3+1] = 0.05;
-                this._vy[i] *= -0.25;
-            }
-
-            // Squared fade — particles vanish sharply at end, not a slow linear linger
-            const fade = 1 - t * t;
-            this._sizes[i] = fade * (this._type[i] === TYPE_DUST || this._type[i] === TYPE_EXHAUST ? 0.7 : 0.5);
-
-            needsUpdate = true;
+            this._look[l] = (k.from + (k.to - k.from) * Math.sqrt(t)) * this._scale[i];
+            this._look[l + 1] = k.alpha * Math.min(1, t * 12) * (1 - t) ** (k.glow ? 0.8 : 1.4);
+            this._look[l + 2] = k.glow * (1 - t * 0.7);
         }
+        for (const a of ['position', 'tint', 'look']) this._points.geometry.attributes[a].needsUpdate = true;
 
         // Animate coins: gentle bob, spin, and emissive pulse. Positions are
         // owned by the server; spawn/removal come in over the network.
@@ -361,21 +278,16 @@ export class ParticleSystem {
                 this.scene.remove(b.ring);
                 b.ring.geometry.dispose();
                 b.ring.material.dispose();
-                this.scene.remove(b.light);
+                b.light.intensity = 0;
                 this._blasts.splice(i, 1);
                 continue;
             }
-            const s = 1 + t * 20;
+            const s = 1 + Math.sqrt(t) * 13;
             b.ring.scale.set(s, s, s);
-            b.ring.material.opacity = 0.85 * (1 - t);
+            b.ring.material.opacity = 0.5 * (1 - t) ** 2;
             b.light.intensity = 7 * (1 - t);
         }
 
-        if (needsUpdate) {
-            this._points.geometry.attributes.position.needsUpdate = true;
-            this._points.geometry.attributes.color.needsUpdate    = true;
-            this._points.geometry.attributes.size.needsUpdate     = true;
-        }
     }
 
     destroy() {
@@ -393,7 +305,7 @@ export class ParticleSystem {
             this.scene.remove(b.ring);
             b.ring.geometry.dispose();
             b.ring.material.dispose();
-            this.scene.remove(b.light);
+            b.light.intensity = 0;
         });
         this._blasts = [];
     }

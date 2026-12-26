@@ -1,484 +1,269 @@
 // ============================================================
-// GameRoom.js — Authoritative game room managing all players
-// Owns the canonical player map and processes combat events
+// GameRoom.js — The authoritative game: physics, combat, coins, rounds.
+// Browsers only send steering/throttle; everything else is decided here.
+// Knows nothing about sockets: things worth telling players are queued
+// with this._say(event, data, onlyTo?) and sent by index.js.
 // ============================================================
+import RAPIER from '@dimforge/rapier3d-compat';
+import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
+import { buildLayout, findSpawn, RIVER, HALF } from '../shared/layout.mjs';
+import { VEHICLES, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
 
-const PlayerManager = require('./PlayerManager');
+await RAPIER.init();
 
-class GameRoom {
+const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#e67e22', '#1abc9c', '#fd79a8', '#00cec9', '#6c5ce7'];
+const THEMES = ['wasteland', 'toxic', 'storm'];
+const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000, r4 = (v) => Math.round(v * 1e4) / 1e4;
+
+export const RULES = {
+    matchSeconds: 10 * 60,
+    spawnProtectionMs: 2000,
+    hitCooldownMs: 300,       // per pair of cars
+    minHitSpeed: 3,           // m/s closing speed below which a bump is harmless
+    coinLifetimeMs: 30000,
+    coinPickupRange: 3,       // metres
+    killReward: 5,
+    maxQueuedInputs: 12,      // ticks of input kept when a burst arrives after lag
+    keepQueuedInputs: 4,
+    coastAfterTicks: 30       // no input this long → foot off the pedal
+};
+
+export class GameRoom {
     constructor() {
-        /** @type {Map<string, object>} Socket id → player state */
-        this.players = new Map();
-
-        // Match timing & state
-        this.matchDuration  = 10 * 60;                                           // 10 minutes in seconds
-        this.matchTimeLeft  = 10 * 60;
-        this.matchState     = 'playing';                                          // 'playing' | 'celebrating'
-
-        // Map generation — randomised each round
-        this.mapSeed  = Math.floor(Math.random() * 1000000);
-        this.mapTheme = ['wasteland', 'toxic', 'storm'][Math.floor(Math.random() * 3)];
-
-        // --- Server-authoritative coins ---
-        /** @type {Map<string, object>} coinId → { id, x, y, value, expiresAt } */
-        this.coins          = new Map();
-        this._coinIdCounter = 0;
-
-        // --- Collision cooldowns (pairKey → last-hit timestamp ms) ---
-        this._collisionCooldowns = new Map();
+        this.players = new Map();       // socket id → player
+        this.coins = new Map();         // coin id → { id, x, z, value, expiresAt }
+        this._coinCounter = 0;
+        this._outbox = [];
+        this.tick = 0;
+        this._newMap();
     }
 
-    /** Spawn-protection window in ms (must match the client respawn flash). */
-    static get SPAWN_PROTECTION_MS() { return 2000; }
+    // ---- Messages ----------------------------------------------------------
 
-    /** Minimum ms between damaging hits on the same pair of players. */
-    static get COLLISION_COOLDOWN_MS() { return 300; }
+    _say(event, data, to = null) { this._outbox.push({ event, data, to }); }
+    drainMessages() { const m = this._outbox; this._outbox = []; return m; }
 
-    /** How long a dropped coin lingers before it despawns (ms). */
-    static get COIN_LIFETIME_MS() { return 30000; }
+    // ---- Map / rounds ------------------------------------------------------
 
-    /** Distance (server units) within which a player may collect a coin. */
-    static get COIN_PICKUP_RANGE() { return 60; }
-
-    // ----------------------------------------------------------
-    // Player lifecycle
-    // ----------------------------------------------------------
-
-    /**
-     * addPlayer — Create and register a new player in the room.
-     * @param {string} id          - Socket id
-     * @param {string} name        - Display name
-     * @param {string} vehicleType - Vehicle key (car/pickup/van/tank)
-     * @returns {object} The newly created player object
-     */
-    addPlayer(id, name, vehicleType) {
-        const player = PlayerManager.createPlayer(id, name, vehicleType);
-        this.players.set(id, player);
-        return player;
-    }
-
-    /**
-     * removePlayer — Delete a player from the room.
-     * @param {string} id - Socket id
-     * @returns {object|null} The removed player, or null if not found
-     */
-    removePlayer(id) {
-        const player = this.players.get(id);
-        if (!player) return null;
-        this.players.delete(id);
-
-        // Drop any collision-cooldown entries that reference this player.
-        this._collisionCooldowns.forEach((_, key) => {
-            if (key.includes(id)) this._collisionCooldowns.delete(key);
-        });
-
-        return player;
-    }
-
-    // ----------------------------------------------------------
-    // Movement
-    // ----------------------------------------------------------
-
-    /**
-     * updatePlayerPosition — Patch a player's motion state.
-     * Only writes if the player exists; silently ignores unknown ids
-     * (e.g. a late packet arriving after disconnect).
-     */
-    updatePlayerPosition(id, data) {
-        const player = this.players.get(id);
-        if (!player || !data) return;
-
-        // Reject malformed packets: coordinates must be finite numbers.
-        // A single NaN/undefined would otherwise poison the shared game state
-        // and break every distance calculation that reads this player.
-        if (!Number.isFinite(data.x) || !Number.isFinite(data.y)) return;
-
-        const MAX = PlayerManager.ARENA_WIDTH;
-        const newX = Math.max(0, Math.min(MAX, data.x));
-        const newY = Math.max(0, Math.min(MAX, data.y));
-
-        // --- Anti-cheat: reject physically impossible moves (teleport/speed hack) ---
-        // Allowed distance = top speed × elapsed time, with a generous fudge to
-        // tolerate drift, ramp boosts, knockback, and network jitter/batching.
-        // Only blatant jumps are rejected; the player is kept at their last
-        // valid position so a modified client can't warp across the arena.
-        const now  = Date.now();
-        const last = player._lastMoveTs || 0;
-        if (last) {
-            const dt      = Math.min(Math.max((now - last) / 1000, 0.02), 0.5);
-            const topSpd  = PlayerManager.getTopSpeed(player.vehicleType);
-            const allowed = topSpd * 3 * dt + 80; // fudge factor + base tolerance
-            const dx = newX - player.x;
-            const dy = newY - player.y;
-            if ((dx * dx + dy * dy) > allowed * allowed) {
-                player._lastMoveTs = now; // count the packet, but ignore the jump
-                player.angle = Number.isFinite(data.angle) ? data.angle : player.angle;
-                return;
-            }
-        }
-        player._lastMoveTs = now;
-
-        player.x     = newX;
-        player.y     = newY;
-        player.angle = Number.isFinite(data.angle) ? data.angle : player.angle;
-        player.speed = Number.isFinite(data.speed) ? data.speed : 0;
-    }
-
-    // ----------------------------------------------------------
-    // Combat
-    // ----------------------------------------------------------
-
-    /**
-     * stepCollisions — Server-authoritative collision detection.
-     *
-     * Called once per server tick. Scans every unique pair of players and,
-     * where their vehicles overlap, deals damage using only the server's own
-     * position/speed data — the client no longer reports hits, so it cannot
-     * fabricate them. The faster-moving vehicle is treated as the attacker.
-     *
-     * @returns {{hits: object[], deaths: object[], coinSpawns: object[]}}
-     *   hits       — { victimId, damage, force, attackerX, attackerY }
-     *   deaths     — { killerId, killerName, victimId, victimName }
-     *   coinSpawns — coin objects to broadcast (from death drops)
-     */
-    stepCollisions() {
-        const hits = [];
-        const deaths = [];
-        const coinSpawns = [];
-
-        // No combat during the celebration phase between rounds.
-        if (this.matchState !== 'playing') return { hits, deaths, coinSpawns };
-
-        const now  = Date.now();
-        const list = Array.from(this.players.values());
-
-        for (let i = 0; i < list.length; i++) {
-            for (let j = i + 1; j < list.length; j++) {
-                const p1 = list[i];
-                const p2 = list[j];
-
-                // Both must be alive and past their spawn-protection window.
-                if (p1.health <= 0 || p2.health <= 0) continue;
-                if ((p1.invulnerableUntil && now < p1.invulnerableUntil) ||
-                    (p2.invulnerableUntil && now < p2.invulnerableUntil)) continue;
-
-                // Overlap test using real vehicle radii.
-                const dx = p1.x - p2.x;
-                const dy = p1.y - p2.y;
-                const dist = Math.sqrt(dx * dx + dy * dy);
-                const minDist = PlayerManager.getRadius(p1.vehicleType)
-                              + PlayerManager.getRadius(p2.vehicleType);
-                if (dist >= minDist) continue;
-
-                // Per-pair cooldown so a sustained overlap doesn't drain health
-                // every single tick (20×/s).
-                const key  = p1.id < p2.id ? `${p1.id}|${p2.id}` : `${p2.id}|${p1.id}`;
-                const last = this._collisionCooldowns.get(key) || 0;
-                if (now - last < GameRoom.COLLISION_COOLDOWN_MS) continue;
-
-                // Attacker = the faster vehicle. Server speed is client speed×10
-                // (see Network.SCALE); divide back to keep the original damage feel.
-                const attacker = Math.abs(p1.speed) >= Math.abs(p2.speed) ? p1 : p2;
-                const victim   = attacker === p1 ? p2 : p1;
-
-                const force = Math.min(Math.abs(attacker.speed) / 10, 50);
-                if (force < 3) continue; // ignore gentle bumps / idle overlap
-
-                this._collisionCooldowns.set(key, now);
-
-                const damage = Math.max(force * 0.4, 10);
-                victim.health -= damage;
-
-                if (victim.health <= 0) {
-                    victim.health = 0;
-                    attacker.kills += 1;
-                    attacker.coins += 5; // reward coins for a kill
-                    victim.deaths  += 1;
-                    deaths.push({
-                        killerId:   attacker.id,
-                        killerName: attacker.name,
-                        victimId:   victim.id,
-                        victimName: victim.name
-                    });
-                    coinSpawns.push(...this.spawnDeathCoins(victim.x, victim.y));
-                }
-
-                hits.push({
-                    victimId:  victim.id,
-                    damage:    damage,
-                    force:     force,
-                    attackerX: attacker.x,
-                    attackerY: attacker.y
-                });
-            }
-        }
-
-        return { hits, deaths, coinSpawns };
-    }
-
-    // ----------------------------------------------------------
-    // Coins (server-authoritative)
-    // ----------------------------------------------------------
-
-    /**
-     * spawnDeathCoins — Drop `count` coins scattered around (x, y).
-     * @returns {object[]} Broadcast-ready coin objects { id, x, y, value }
-     */
-    spawnDeathCoins(x, y, count = 5) {
-        const spawned = [];
-        for (let i = 0; i < count; i++) {
-            const coin = {
-                id:        `c${this._coinIdCounter++}`,
-                x:         x + (Math.random() - 0.5) * 60,
-                y:         y + (Math.random() - 0.5) * 60,
-                value:     1,
-                expiresAt: Date.now() + GameRoom.COIN_LIFETIME_MS
-            };
-            this.coins.set(coin.id, coin);
-            spawned.push({ id: coin.id, x: coin.x, y: coin.y, value: coin.value });
-        }
-        return spawned;
-    }
-
-    /**
-     * collectCoin — Award a coin to a player if they're genuinely near it.
-     * Validates existence + distance server-side so a client can't claim
-     * coins it isn't touching, and the first claimant wins (no double credit).
-     * @returns {{coins: number, coinId: string}|null}
-     */
-    collectCoin(playerId, coinId) {
-        const player = this.players.get(playerId);
-        const coin   = this.coins.get(coinId);
-        if (!player || !coin || player.health <= 0) return null;
-
-        const dx = player.x - coin.x;
-        const dy = player.y - coin.y;
-        if (Math.sqrt(dx * dx + dy * dy) > GameRoom.COIN_PICKUP_RANGE) return null;
-
-        this.coins.delete(coinId);
-        player.coins += coin.value;
-        return { coins: player.coins, coinId };
-    }
-
-    /** getCoins — Full coin list for syncing a newly joined client. */
-    getCoins() {
-        return Array.from(this.coins.values())
-            .map(c => ({ id: c.id, x: c.x, y: c.y, value: c.value }));
-    }
-
-    /** cullExpiredCoins — Remove timed-out coins; returns their ids. */
-    cullExpiredCoins() {
-        const now = Date.now();
-        const removed = [];
-        this.coins.forEach((coin, id) => {
-            if (now >= coin.expiresAt) {
-                this.coins.delete(id);
-                removed.push(id);
-            }
-        });
-        return removed;
-    }
-
-    // ----------------------------------------------------------
-    // Match management
-    // ----------------------------------------------------------
-
-    /**
-     * startNewRound — Generate a fresh map seed/theme, reset the
-     * match timer, and respawn every player with zeroed stats.
-     */
-    startNewRound() {
-        this.mapSeed       = Math.floor(Math.random() * 1000000);
-        this.mapTheme      = ['wasteland', 'toxic', 'storm'][Math.floor(Math.random() * 3)];
-        this.matchTimeLeft = this.matchDuration;
-        this.matchState    = 'playing';
-
-        // Fresh round — clear leftover coins and stale collision cooldowns.
+    _newMap() {
+        this.map = { seed: Math.floor(Math.random() * 1000000), theme: pickOne(THEMES) };
+        this.layout = buildLayout(this.map.seed);
+        this.physics?.dispose();
+        this.physics = new ArenaPhysics(RAPIER, this.layout);
+        this.matchTimeLeft = RULES.matchSeconds;
+        this.matchState = 'playing';    // 'playing' | 'celebrating'
         this.coins.clear();
-        this._collisionCooldowns.clear();
-
-        // Reset all player scores and respawn at new positions
-        this.players.forEach(player => {
-            player.kills  = 0;
-            player.deaths = 0;
-            player.coins  = 0;
-            const spawn   = PlayerManager.getRandomSpawnPoint();
-            player.health = player.maxHealth;
-            player.x      = spawn.x;
-            player.y      = spawn.y;
-            player.speed  = 0;
-            player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
-            player._lastMoveTs = 0; // reset movement baseline after teleport
-        });
+        this._hitCooldowns = new Map();
     }
 
-    /**
-     * getWinner — Return the player with the highest kill count.
-     * Returns null if the room is empty.
-     */
-    getWinner() {
-        let winner = null;
-        this.players.forEach(player => {
-            if (!winner || player.kills > winner.kills) winner = player;
-        });
-        return winner;
-    }
-
-    /**
-     * getMapConfig — Return the current map seed and theme.
-     * @returns {{ seed: number, theme: string }}
-     */
-    getMapConfig() {
-        return { seed: this.mapSeed, theme: this.mapTheme };
-    }
-
-    // ----------------------------------------------------------
-    // Respawn
-    // ----------------------------------------------------------
-
-    /**
-     * respawnPlayer — Reset a dead player to full health at a new
-     * random spawn point, with zero speed.
-     */
-    respawnPlayer(id) {
-        const player = this.players.get(id);
-        if (!player) return;
-
-        const spawn   = PlayerManager.getRandomSpawnPoint();
-        player.health = player.maxHealth;
-        player.x      = spawn.x;
-        player.y      = spawn.y;
-        player.speed  = 0;
-        player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
-        player._lastMoveTs = 0; // reset movement baseline after teleport
-    }
-
-    /**
-     * respawnWithUpgrade — Respawn with a new vehicle type if affordable.
-     * Vehicle prices: car=0, pickup=10, van=25, tank=50
-     */
-    respawnWithUpgrade(id, newVehicleType) {
-        const player = this.players.get(id);
-        if (!player) return null;
-        if (player.health > 0) return null; // not dead
-
-        const prices = { car: 0, pickup: 10, van: 25, tank: 50 };
-        const type = PlayerManager.VEHICLE_TYPES[newVehicleType] ? newVehicleType : player.vehicleType;
-        const cost = prices[type] || 0;
-
-        if (player.coins < cost) return null; // can't afford
-        player.coins -= cost;
-
-        // Upgrade vehicle stats
-        if (type !== player.vehicleType) {
-            const stats = PlayerManager.VEHICLE_TYPES[type];
-            player.vehicleType = type;
-            player.maxHealth = stats.maxHealth;
+    startNewRound() {
+        this._newMap();
+        for (const p of this.players.values()) {
+            p.kills = p.deaths = p.coins = 0;
+            this._spawn(p);
         }
-
-        // Respawn at new location
-        const spawn = PlayerManager.getRandomSpawnPoint();
-        player.health = player.maxHealth;
-        player.x = spawn.x;
-        player.y = spawn.y;
-        player.speed = 0;
-        player.invulnerableUntil = Date.now() + GameRoom.SPAWN_PROTECTION_MS;
-        player._lastMoveTs = 0; // reset movement baseline after teleport
-
-        return player;
+        this._say('roundReset', { map: this.map, players: this.describePlayers() });
+        this._say('leaderboard', this.getLeaderboard());
     }
 
-    /**
-     * handlePitFall — Player died to an environmental hazard (pit or river).
-     * Increment deaths, decrement kills (min 0), and set health to 0.
-     */
-    handlePitFall(id) {
-        const player = this.players.get(id);
-        if (!player) return null;
-        if (player.health <= 0) return null; // already dead
+    /** Called once a second. Returns true at the moment a round ends. */
+    secondPassed() {
+        const now = Date.now(), gone = [];
+        for (const [id, c] of this.coins) if (now >= c.expiresAt) { this.coins.delete(id); gone.push(id); }
+        if (gone.length) this._say('coinsRemoved', gone);
 
-        player.health  = 0;
-        player.deaths += 1;
-        if (player.kills > 0) player.kills -= 1;
+        if (this.matchState !== 'playing') return false;
+        this.matchTimeLeft = Math.max(0, this.matchTimeLeft - 1);
+        this._say('matchTimer', { timeLeft: this.matchTimeLeft, state: this.matchState });
+        if (this.matchTimeLeft > 0) return false;
 
-        return player;
+        this.matchState = 'celebrating';
+        let winner = null;
+        for (const p of this.players.values()) if (!winner || p.kills > winner.kills) winner = p;
+        this._say('matchEnd', { winnerId: winner?.id ?? null, winnerName: winner?.name ?? 'No one', kills: winner?.kills ?? 0 });
+        return true;
     }
 
-    // ----------------------------------------------------------
-    // Serialization / queries
-    // ----------------------------------------------------------
+    // ---- Players -----------------------------------------------------------
 
-    /**
-     * getGameState — Snapshot of every player, suitable for
-     * broadcasting to all clients each server tick.
-     */
-    getGameState() {
-        const state = [];
-        this.players.forEach((player) => {
-            state.push({
-                id:          player.id,
-                name:        player.name,
-                x:           player.x,
-                y:           player.y,
-                angle:       player.angle,
-                speed:       player.speed,
-                health:      player.health,
-                maxHealth:   player.maxHealth,
-                vehicleType: player.vehicleType,
-                color:       player.color,
-                kills:       player.kills,
-                coins:       player.coins
-            });
+    addPlayer(id, name, vehicleType) {
+        this.removePlayer(id);
+        const type = validVehicle(vehicleType);
+        const p = {
+            id, name, vehicleType: type, color: pickOne(COLORS),
+            health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
+            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0
+        };
+        this.players.set(id, p);
+        this._spawn(p);
+        return p;
+    }
+
+    removePlayer(id) {
+        const p = this.players.get(id);
+        if (!p) return null;
+        this.players.delete(id);
+        this.physics.removeCar(id);
+        for (const key of this._hitCooldowns.keys()) if (key.includes(id)) this._hitCooldowns.delete(key);
+        return p;
+    }
+
+    _spawn(p) {
+        const others = [];
+        for (const o of this.players.values()) if (o !== p && o.health > 0) { const s = this.physics.getState(o.id); if (s) others.push({ x: s.p[0], z: s.p[2] }); }
+        const { x, z } = findSpawn(this.layout, others);
+        const yaw = Math.atan2(HALF - x, HALF - z);         // face the middle of the arena
+        this.physics.addCar(p.id, p.vehicleType, x, z, yaw);
+        p.maxHealth = p.health = vehicleSpec(p.vehicleType).maxHealth;
+        p.invulnerableUntil = Date.now() + RULES.spawnProtectionMs;
+        p.life++;                                           // lets browsers ignore states from before the teleport
+        p.queue.length = 0;
+        p.throttle = p.steer = 0;
+    }
+
+    /** Respawn after death, optionally buying another vehicle. */
+    respawn(id, wantedType) {
+        const p = this.players.get(id);
+        if (!p || p.health > 0) return false;
+        const type = Object.hasOwn(VEHICLES, wantedType) ? wantedType : p.vehicleType;
+        const cost = VEHICLES[type].price;
+        if (p.coins < cost) return false;
+        p.coins -= cost;
+        p.vehicleType = type;
+        this._spawn(p);
+        this._say('playerRespawned', this.describe(p));
+        this._say('leaderboard', this.getLeaderboard());
+        return true;
+    }
+
+    /** firstSeq: number of the first input; inputs: [[throttle, steer], …], one per 1/60 s. */
+    queueInputs(id, firstSeq, inputs) {
+        const p = this.players.get(id);
+        if (!p || !Number.isSafeInteger(firstSeq) || !Array.isArray(inputs) || inputs.length > 60) return;
+        const newest = p.queue.length ? p.queue[p.queue.length - 1].seq : p.lastSeq;
+        inputs.forEach((raw, i) => {
+            const seq = firstSeq + i;
+            if (seq > newest && Array.isArray(raw)) p.queue.push({ seq, input: cleanInput({ throttle: raw[0], steer: raw[1] }) });
         });
-        return state;
+        if (p.queue.length > RULES.maxQueuedInputs) p.queue.splice(0, p.queue.length - RULES.keepQueuedInputs);
     }
 
-    /**
-     * getStateSnapshot — Lean per-tick snapshot for the 20 Hz broadcast.
-     *
-     * Only the fields that change frame-to-frame, with positions/angle rounded
-     * to cut bandwidth. Static data (name, color, vehicleType, maxHealth) is
-     * delivered once via playerJoined/currentPlayers, so it isn't resent 20×/s.
-     */
-    getStateSnapshot() {
-        const state = [];
-        this.players.forEach((player) => {
-            state.push({
-                id:     player.id,
-                x:      Math.round(player.x),
-                y:      Math.round(player.y),
-                angle:  Math.round(player.angle * 100) / 100,
-                health: Math.round(player.health),
-                coins:  player.coins
-            });
-        });
-        return state;
+    // ---- One simulation tick -----------------------------------------------
+
+    step() {
+        this.tick++;
+        for (const p of this.players.values()) {
+            const next = p.queue.shift();
+            if (next) { p.lastSeq = next.seq; p.idleTicks = 0; }
+            else if (++p.idleTicks < RULES.coastAfterTicks) continue;       // late packet: keep the last input
+            const input = next ? next.input : cleanInput(null);
+            p.throttle = input.throttle; p.steer = input.steer;
+            this.physics.setInput(p.id, input);
+        }
+        const { impacts, hazards } = this.physics.step();
+        for (const hit of impacts) if (hit.b) this._resolveHit(hit);
+        for (const h of hazards) this._hazardDeath(h);
+        if (this.tick % 6 === 0) this._collectCoins();
     }
 
-    /**
-     * getLeaderboard — Top 10 players ranked by kills (desc).
-     */
+    _resolveHit({ a, b, speedA, speedB, closing }) {
+        if (this.matchState !== 'playing' || closing < RULES.minHitSpeed) return;
+        const p1 = this.players.get(a), p2 = this.players.get(b), now = Date.now();
+        if (!p1 || !p2 || p1.health <= 0 || p2.health <= 0) return;
+        if (now < p1.invulnerableUntil || now < p2.invulnerableUntil) return;
+
+        const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+        if (now - (this._hitCooldowns.get(key) || 0) < RULES.hitCooldownMs) return;
+        this._hitCooldowns.set(key, now);
+
+        // The one driving into the other is the attacker; heavier rams hurt more.
+        const [attacker, victim] = speedA >= speedB ? [p1, p2] : [p2, p1];
+        const weight = clamp(Math.sqrt(vehicleSpec(attacker.vehicleType).mass / vehicleSpec(victim.vehicleType).mass), 0.75, 1.5);
+        const force = Math.min(closing * 1.2, 50) * weight;
+        const damage = Math.max(force * 0.4, 10);
+        victim.health = Math.max(0, victim.health - damage);
+
+        const pa = this.physics.getState(attacker.id).p, pv = this.physics.getState(victim.id).p;
+        this._say('hit', { attackerId: attacker.id, victimId: victim.id, damage: r2(damage), force: r2(force),
+                           at: [r2((pa[0] + pv[0]) / 2), r2((pa[1] + pv[1]) / 2 + 0.6), r2((pa[2] + pv[2]) / 2)] });
+        if (victim.health > 0) return;
+        attacker.kills++; attacker.coins += RULES.killReward;
+        this._die(victim, attacker.id, attacker.name);
+    }
+
+    _hazardDeath({ id, type }) {
+        const p = this.players.get(id);
+        if (!p || p.health <= 0) return;
+        if (p.kills > 0) p.kills--;
+        p.health = 0;
+        this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);
+    }
+
+    _die(victim, killerId, killerName, hazard = null) {
+        victim.deaths++;
+        const { p } = this.physics.getState(victim.id);
+        this.physics.setEnabled(victim.id, false);
+        this._say('playerDied', { killerId, killerName, victimId: victim.id, victimName: victim.name, hazard, at: p.map(r2) });
+        this._dropCoins(p[0], p[2]);
+        this._say('leaderboard', this.getLeaderboard());
+    }
+
+    // ---- Coins -------------------------------------------------------------
+
+    _dropCoins(x, z, count = 5) {
+        // Never in the water or down a pit, where nobody could fetch them.
+        if (Math.abs(z - HALF) < 16) z = z < HALF ? RIVER.z1 - 7 : RIVER.z2 + 7;
+        const pit = this.layout.pits.find(h => Math.hypot(h.x - x, h.z - z) < h.radius + 4);
+        if (pit) { const a = Math.atan2(x - pit.x, z - pit.z); x = pit.x + Math.sin(a) * (pit.radius + 6); z = pit.z + Math.cos(a) * (pit.radius + 6); }
+        const made = [];
+        for (let i = 0; i < count; i++) {
+            const c = { id: `c${this._coinCounter++}`, x: r2(clamp(x + (Math.random() - 0.5) * 6, 6, 294)), z: r2(clamp(z + (Math.random() - 0.5) * 6, 6, 294)),
+                        value: 1, expiresAt: Date.now() + RULES.coinLifetimeMs };
+            this.coins.set(c.id, c); made.push({ id: c.id, x: c.x, z: c.z, value: c.value });
+        }
+        this._say('coinsSpawned', made);
+    }
+
+    _collectCoins() {
+        if (!this.coins.size) return;
+        const gone = [];
+        for (const p of this.players.values()) {
+            if (p.health <= 0) continue;
+            const { p: pos } = this.physics.getState(p.id);
+            let got = 0;
+            for (const [id, c] of this.coins) if (Math.hypot(pos[0] - c.x, pos[2] - c.z) < RULES.coinPickupRange) { this.coins.delete(id); gone.push(id); got += c.value; }
+            if (got) { p.coins += got; this._say('coinCollected', { coins: p.coins }, p.id); }
+        }
+        if (gone.length) this._say('coinsRemoved', gone);
+    }
+
+    getCoins() { return [...this.coins.values()].map(({ id, x, z, value }) => ({ id, x, z, value })); }
+
+    // ---- What browsers are told --------------------------------------------
+
+    /** Everything about one player (sent on join / respawn / new round). */
+    describe(p) {
+        return { id: p.id, name: p.name, color: p.color, vehicleType: p.vehicleType, health: p.health, maxHealth: p.maxHealth,
+                 kills: p.kills, coins: p.coins, life: p.life, state: this.physics.getState(p.id) };
+    }
+    describePlayers() { return [...this.players.values()].map(p => this.describe(p)); }
+
+    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle] */
+    getSnapshot() {
+        const out = [];
+        for (const p of this.players.values()) {
+            const s = this.physics.getState(p.id);
+            out.push([p.id, p.life, p.lastSeq, Math.round(p.health), p.coins, r2(p.throttle), r2(p.steer),
+                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer)]);
+        }
+        return out;
+    }
+
     getLeaderboard() {
-        const sorted = Array.from(this.players.values())
-            .sort((a, b) => b.kills - a.kills)
-            .slice(0, 10);
-
-        return sorted.map((p) => ({
-            id:          p.id,
-            name:        p.name,
-            kills:       p.kills,
-            deaths:      p.deaths,
-            vehicleType: p.vehicleType,
-            coins:       p.coins
-        }));
-    }
-
-    /**
-     * getPlayerCount — How many players are currently in the room.
-     */
-    getPlayerCount() {
-        return this.players.size;
+        return [...this.players.values()].sort((a, b) => b.kills - a.kills).slice(0, 10)
+            .map(({ id, name, kills, deaths, vehicleType, coins }) => ({ id, name, kills, deaths, vehicleType, coins }));
     }
 }
-
-module.exports = GameRoom;
+export { TICK_RATE };
