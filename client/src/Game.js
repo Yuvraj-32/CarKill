@@ -5,14 +5,14 @@
 import * as THREE from 'three';
 import { World } from './World.js';
 import { Car, colorHexToIndex } from './Car.js';
-import { loadModels } from './Models.js';
+import { loadModels, loadMapModels, loadVehicle, hasVehicle } from './Models.js';
 import { Network } from './Network.js';
 import { HUD } from './HUD.js';
 import { ParticleSystem } from './Particles.js';
 import { MobileControls } from './MobileControls.js';
 import { PostFX, setRendererCaps, createStudioEnvironment } from './Graphics.js';
 import { ClientSim, unpackCar } from '../../shared/prediction.mjs';
-import { vehicleSpec } from '../../shared/vehicles.mjs';
+import { vehicleSpec, VEHICLES, VEHICLE_IDS } from '../../shared/vehicles.mjs';
 
 // The physics engine is big: start fetching it while the menu is showing.
 const rapierReady = import('rapier').then(async (m) => { const R = m.default ?? m; await R.init(); return R; });
@@ -25,10 +25,12 @@ const IS_MOBILE = () => window.innerWidth < 768 || /Android|webOS|iPhone|iPad|iP
 const _v = new THREE.Vector3(), _look = new THREE.Vector3();
 
 export class Game {
-    constructor(container, playerName, vehicleType, audioManager) {
+    /** @param map the arena picked on the start screen, or null for any */
+    constructor(container, playerName, vehicleType, map, audioManager) {
         this.audio = audioManager;
         this.playerName = playerName;
         this.vehicleType = vehicleType;
+        this.vote = map;
         this.cars = {};                 // id → Car (own car included)
         this.sim = null;                // ClientSim, exists once the server has sent the map
         this.world = null;
@@ -51,13 +53,14 @@ export class Game {
         const { maxHealth } = vehicleSpec(vehicleType);
         this.hud.updateHealth(maxHealth, maxHealth);
         this.hud.updateCoins(0);
+        this.hud.onShopPick = (type) => loadVehicle(type).catch(() => {});
         this.hud.onRespawnCallback = (type) => this.network.requestRespawn(type);
 
         this._setupInput();
         this.network = new Network();
         this._setupNetwork();
         this.hud.showConnectionStatus('connecting', 'Connecting…');
-        this.network.connect(playerName, () => this.vehicleType);
+        this.network.connect(playerName, () => this.vehicleType, () => this.vote);
 
         this.clock = new THREE.Clock();
         this.running = true;
@@ -82,8 +85,7 @@ export class Game {
         container.appendChild(r.domElement);
 
         this.scene = new THREE.Scene();
-        this.scene.environment = createStudioEnvironment(r);
-        this.scene.environmentIntensity = 0.3;
+        this._studio = this.scene.environment = createStudioEnvironment(r);
         this.camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.5, 600);
         this.gfx = new PostFX(r, this.scene, this.camera, mobile);
         this.gfx.onQualityChange = (q) => { this.world?.setQuality(q); this._applyDetail(q); };
@@ -128,7 +130,7 @@ export class Game {
 
     _readInput() {
         const k = this.keys, on = (a, b) => (k[a] || k[b] ? 1 : 0);
-        this.sim.setInput(on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), on('KeyA', 'ArrowLeft') - on('KeyD', 'ArrowRight'));
+        this.sim.setInput(on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), on('KeyA', 'ArrowLeft') - on('KeyD', 'ArrowRight'), on('Space', 'ShiftLeft'));
     }
 
     // ========================================================================
@@ -137,11 +139,13 @@ export class Game {
 
     _setupNetwork() {
         const net = this.network;
-        const on = (event, fn) => net.on(event, (...args) => { if (this.sim) fn(...args); else this._waiting.push(() => fn(...args)); });
+        const on = (event, fn) => net.on(event, (...args) => { if (this.sim && !this._loadingMap) fn(...args); else this._waiting.push(() => fn(...args)); });
 
         net.on('status', (d) => this.hud.showConnectionStatus(d.state, d.text));
         net.on('init', async (d) => {
-            [this.RAPIER] = await Promise.all([rapierReady, modelsReady]);
+            this._loadingMap = true;
+            [this.RAPIER] = await Promise.all([rapierReady, modelsReady, this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
+            this._loadingMap = false;
             this._startMap(d.map);
             d.players.forEach(p => this._placePlayer(p));
             this.particles.clearAllCoins();
@@ -178,15 +182,35 @@ export class Game {
         on('coinsSpawned', (list) => list.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value)));
         on('coinsRemoved', (ids) => this.particles.removeCoins(ids));
         on('matchTimer', (d) => this.hud.updateMatchTimer(d.timeLeft));
-        on('matchEnd', (d) => { this.hud.showWinnerBanner(d.winnerName, d.kills); this._celebrated = this.cars[d.winnerId] || null; });
-        on('roundReset', (d) => {
+        on('matchEnd', (d) => {
+            this.hud.showWinnerBanner(d.winnerName, d.kills, d.votes, this.vote, (map) => this.network.vote(this.vote = map));
+            this._celebrated = this.cars[d.winnerId] || null;
+            loadMapModels('city').catch(() => {});          // it may be next: fetch it during the celebration
+        });
+        on('votes', (votes) => this.hud.updateVotes(votes));
+        on('roundReset', async (d) => {
+            this._loadingMap = true;
+            await Promise.all([this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
+            this._loadingMap = false;
             this.hud.hideWinnerBanner();
             this._celebrated = null;
             this.particles.clearAllCoins();
             this._startMap(d.map);
             d.players.forEach(p => this._placePlayer(p));
+            this._waiting.splice(0).forEach(fn => fn());
         });
     }
+
+    /** Models only this map uses; one more try if the connection hiccups. */
+    _fetchMap(theme) {
+        return loadMapModels(theme).catch(() => loadMapModels(theme)).catch((e) => {
+            this.hud.showConnectionStatus('error', 'Could not load the map — please reload the page');
+            throw e;
+        });
+    }
+
+    /** The vehicles in use. If one fails, a stand-in is drawn and _placePlayer tries again. */
+    _fetchVehicles(players) { return Promise.all([...new Set(players.map(p => p.vehicleType))].map(t => loadVehicle(t).catch(() => {}))); }
 
     _startMap(map) {
         this.sim?.dispose();
@@ -194,21 +218,40 @@ export class Game {
         Object.keys(this.cars).forEach(id => { this.cars[id].destroy(); delete this.cars[id]; });
         this.sim = new ClientSim(this.RAPIER, map, this.network.id, this.sim);
         this.world = new World(this.scene, map.theme, map.seed, this.gfx.quality);
-        this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28] }[map.theme] || [0.36, 0.29, 0.21];
+        const { night, environment = 0.3 } = this.world.theme;
+        Car.night = !!night;                                // headlights that light up the road
+        this.scene.environment = night ? this._night ??= this.world.city.environment(this.renderer) : this._studio;
+        this.scene.environmentIntensity = environment;
+        this.audio?.setRain(!!night);
+        this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28], city: [0.15, 0.17, 0.23] }[map.theme] || [0.36, 0.29, 0.21];
         this.gfx.setTheme(map.theme);
         this.hud.showThemeLabel(map.theme);
         this.hud.setUITheme(map.theme);
+    }
+
+    /** A model has just arrived: replace the stand-in where it is. */
+    _redraw(id) {
+        const old = this.cars[id];
+        if (!old || old.model === old.type || !hasVehicle(old.type)) return;
+        const own = id === this.network.id, car = this.cars[id] = new Car(this.scene, old.type, colorHexToIndex(old.colour), own);
+        Object.assign(car, { id, colour: old.colour, name: old.name, health: old.health, maxHealth: old.maxHealth, speed: old.speed });
+        car.setNameTag(own ? this.playerName : old.name || 'Player');
+        car.group.position.copy(old.group.position); car.group.quaternion.copy(old.group.quaternion); car.group.visible = old.group.visible;
+        if (this._celebrated === old) this._celebrated = car;
+        old.destroy();
     }
 
     /** New player, respawn or new round: (re)build the car if needed and put it at its spawn. */
     _placePlayer(p) {
         const own = p.id === this.network.id;
         let car = this.cars[p.id];
-        if (!car || car.type !== p.vehicleType) {
+        if (!hasVehicle(p.vehicleType)) loadVehicle(p.vehicleType).then(() => this._redraw(p.id)).catch(() => {});
+        if (!car || car.type !== p.vehicleType || car.model !== car.type) {
             car?.destroy();
             car = this.cars[p.id] = new Car(this.scene, p.vehicleType, colorHexToIndex(p.color), own);
-            car.id = p.id;
+            car.id = p.id; car.colour = p.color;
             car.setNameTag(own ? this.playerName : p.name || 'Player');
+            car.name = p.name;
         }
         this.sim.place(p);
         car.resetPose();
@@ -252,6 +295,8 @@ export class Game {
         car.group.visible = true;
         this.dying = { time: 0, vy: d.hazard ? 20 : 12, spin: (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 5), killer: d.killerName };
         this.shake = 2.5; this.flash = 1;
+        // Fetch what this player can afford now, one by one, so the next ride is ready in time.
+        VEHICLE_IDS.filter(id => VEHICLES[id].price <= this.coins).reduce((last, id) => last.then(() => loadVehicle(id)).catch(() => {}), Promise.resolve());
     }
 
     _playCrash() {
@@ -351,9 +396,9 @@ export class Game {
             this._camYaw += d * (1 - Math.exp(-5.5 * delta));
         }
         const y = this._camYaw ?? 0, sin = Math.sin(y), cos = Math.cos(y), pace = Math.min(1, Math.abs(car.speed) / 45);
-        const back = 10.5 + pace * 2, groundY = Math.max(p.y, 0);
+        const long = Math.max(0, car.spec.bodyL - 5) * 0.9, back = 10.5 + long + pace * 2, groundY = Math.max(p.y, 0);
         this._camY = first || this._camY === undefined ? groundY : this._camY + (groundY - this._camY) * (1 - Math.exp(-6 * delta));
-        cam.position.set(p.x - sin * back, this._camY + 5.2, p.z - cos * back);
+        cam.position.set(p.x - sin * back, this._camY + 5.2 + long * 0.3, p.z - cos * back);
         if (this.shake) cam.position.add(_look.set(Math.random() - 0.5, (Math.random() - 0.5) * 0.5, Math.random() - 0.5).multiplyScalar(this.shake));
         cam.lookAt(_look.set(p.x + sin * 7, this._camY + 1.3, p.z + cos * 7));
         const fov = 66 + pace * 10;

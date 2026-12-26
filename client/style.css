@@ -490,7 +490,7 @@ body {
   padding: 16px 24px 20px;
   backdrop-filter: blur(24px);
   -webkit-backdrop-filter: blur(24px);
-  max-width: 600px;
+  max-width: 760px;
   width: 90%;
 }
 
@@ -519,73 +519,32 @@ body {
 
 #shop-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 8px;
+  max-height: 46vh;
+  overflow-y: auto;
+  touch-action: pan-y;
+  scrollbar-width: thin;
 }
 
 .shop-card {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
-  padding: 12px 8px;
+  padding: 4px 7px 8px;
   text-align: center;
+  background: rgba(255, 255, 255, 0.06);
+  border: 2px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
   cursor: pointer;
-  transition: all 0.2s;
-  position: relative;
+  transition: background 0.2s, border-color 0.2s;
 }
-
-.shop-card:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--theme-border);
-  transform: translateY(-2px);
-}
-
-.shop-card.selected {
-  border: 2px solid var(--theme-accent);
-  background: rgba(255, 255, 255, 0.15);
-  transform: translateY(-4px) scale(1.02);
-}
-
-.shop-card.locked {
-  opacity: 0.4;
-  cursor: not-allowed;
-}
-
-.shop-card.locked:hover {
-  transform: none;
-  background: rgba(255, 255, 255, 0.05);
-  border-color: rgba(255, 255, 255, 0.1);
-}
-
-.shop-icon {
-  font-size: 32px;
-  margin-bottom: 4px;
-}
-
-.shop-name {
-  font-size: 12px;
-  font-weight: 800;
-  color: #fff;
-  letter-spacing: 1px;
-  margin-bottom: 3px;
-}
-
-.shop-stats {
-  font-size: 8px;
-  color: #777;
-  margin-bottom: 6px;
-  letter-spacing: 0.3px;
-}
-
-.shop-price {
-  font-size: 12px;
-  font-weight: 700;
-  color: #ffd700;
-}
-
-.shop-price.free {
-  color: #2ecc71;
-}
+.shop-card:hover { background: rgba(255, 255, 255, 0.12); }
+.shop-card.selected { border-color: var(--theme-accent); background: rgba(255, 255, 255, 0.17); }
+.shop-card.locked { opacity: 0.42; cursor: not-allowed; }
+.shop-card .stat-row { gap: 4px; }
+.shop-card .stat-label { width: 22px; font-size: 8px; letter-spacing: 0; text-align: left; }
+.shop-card .stat-bar { height: 4px; }
+.shop-name { font-size: 10px; font-weight: 800; color: #fff; white-space: nowrap; margin-bottom: 3px; }
+.shop-price { margin-top: 5px; font-size: 12px; font-weight: 700; color: #ffd700; }
+.shop-price.free { color: #2ecc71; }
 
 /* ---- Respawn Button ---- */
 #respawn-btn {
@@ -614,269 +573,26 @@ body {
   transform: scale(0.98);
 }
 
-/* ============================================================================
-   MAIN MENU
-   ============================================================================ */
-
-#menu-screen {
-  position: fixed;
-  top: 0; left: 0;
-  width: 100vw; height: 100vh;
-  background: radial-gradient(circle, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.95) 100%);
-  background-color: var(--theme-bg);
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  z-index: 200;
-  overflow-y: auto;
-}
-
-/* Animated background shimmer */
-#menu-screen::before {
-  content: '';
-  position: absolute;
-  top: 0; left: 0;
-  width: 200%; height: 200%;
-  background: radial-gradient(circle at 30% 40%, rgba(255,255,255,0.03) 0%, transparent 50%),
-              radial-gradient(circle at 70% 60%, rgba(255,255,255,0.02) 0%, transparent 50%);
-  animation: menu-shimmer 15s ease-in-out infinite alternate;
-}
-
-@keyframes menu-shimmer {
-  from { transform: translate(-10%, -10%); }
-  to   { transform: translate(10%, 10%); }
-}
-
-#menu-content {
-  position: relative;
-  z-index: 1;
-  text-align: center;
-  max-width: 700px;
-  width: 100%;
-  padding: 40px 20px;
-  background: rgba(10, 10, 10, 0.4);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: 16px;
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-}
-
-/* Title */
-#menu-title {
-  font-size: 72px;
-  font-weight: 900;
-  letter-spacing: 4px;
-  background: linear-gradient(to bottom, #ffffff 0%, #aaaaaa 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-  margin-bottom: 4px;
-}
-
-.title-dot {
-  color: var(--theme-accent);
-}
-
-#menu-subtitle {
-  font-size: 14px;
-  color: #666;
-  letter-spacing: 4px;
-  margin-bottom: 40px;
-}
-
-/* Name Input */
-#name-section {
-  margin-bottom: 30px;
-}
-
-#name-section label {
-  display: block;
-  font-size: 12px;
-  color: #888;
-  letter-spacing: 2px;
-  margin-bottom: 10px;
-}
-
-#player-name {
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 8px;
-  padding: 10px 18px;
-  font-size: 18px;
+/* Next map vote on the winner banner */
+#map-vote { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 14px; }
+.vote-btn {
   font-family: var(--ui-font);
-  color: #fff;
-  text-align: center;
-  width: 280px;
-  outline: none;
-  transition: border-color 0.2s, background 0.2s;
-}
-
-#player-name:focus {
-  border-color: var(--theme-accent);
-  background: rgba(255, 255, 255, 0.1);
-}
-
-#player-name::placeholder {
-  color: #555;
-}
-
-/* Vehicle Selection */
-#vehicle-section {
-  margin-bottom: 35px;
-}
-
-#vehicle-section > label {
-  display: block;
   font-size: 12px;
-  color: #888;
-  letter-spacing: 2px;
-  margin-bottom: 14px;
-}
-
-#vehicle-grid {
-  display: flex;
-  justify-content: center;
-  gap: 14px;
-}
-
-.vehicle-card {
-  width: 140px;
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  padding: 16px 10px 14px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-  text-align: center;
-}
-
-.vehicle-card:hover {
-  background: rgba(255, 255, 255, 0.1);
-  border-color: var(--theme-border);
-  transform: translateY(-2px);
-}
-
-.vehicle-card.selected {
-  border: 2px solid var(--theme-accent);
-  background: rgba(255, 255, 255, 0.15);
-  transform: translateY(-4px) scale(1.02);
-}
-
-.vc-icon {
-  font-size: 36px;
-  margin-bottom: 6px;
-}
-
-.vc-name {
-  font-size: 13px;
   font-weight: 700;
-  letter-spacing: 1px;
-  margin-bottom: 10px;
-}
-
-.vc-stats {
-  display: flex;
-  flex-direction: column;
-  gap: 5px;
-}
-
-.stat-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.stat-label {
-  font-size: 9px;
-  color: #777;
-  width: 24px;
-  text-align: right;
-  letter-spacing: 0.5px;
-}
-
-.stat-bar {
-  flex: 1;
-  height: 5px;
+  color: #fff;
   background: rgba(255, 255, 255, 0.08);
-  border-radius: 3px;
-  overflow: hidden;
-}
-
-.stat-fill {
-  height: 100%;
-  background: linear-gradient(90deg, #00ccff, #00aadd);
-  border-radius: 3px;
-  transition: width 0.3s;
-}
-
-.stat-fill.stat-hp {
-  background: linear-gradient(90deg, #44ff88, #22cc66);
-}
-
-/* Play Button */
-#play-btn {
-  display: inline-block;
-  background: var(--theme-accent);
-  color: #111;
-  border: none;
-  border-radius: 12px;
-  padding: 14px 50px;
-  font-size: 22px;
-  font-weight: 800;
-  font-family: var(--ui-font);
-  letter-spacing: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 8px;
+  padding: 9px 12px;
   cursor: pointer;
-  transition: all 0.2s ease;
 }
-
-#play-btn:hover {
-  transform: scale(1.04);
-  filter: brightness(1.2);
-  box-shadow: 0 8px 15px rgba(0, 0, 0, 0.4);
-}
-
-#play-btn:active {
-  transform: scale(0.98);
-}
+.vote-btn.selected { border-color: #ffd700; background: rgba(255, 215, 0, 0.18); }
+.vote-btn b { color: #ffd700; margin-left: 6px; }
+.vote-btn b:empty { display: none; }
 
 /* ============================================================================
    POLISH — glow, pulses, and micro-interactions
    ============================================================================ */
-
-/* Menu title: theme-tinted glow + a slow light sweep across the letters */
-#menu-title {
-  position: relative;
-  filter: drop-shadow(0 4px 24px rgba(0, 0, 0, 0.6));
-}
-#menu-title::after {
-  content: 'VEHIKILL';
-  position: absolute;
-  inset: 0;
-  background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,0.85) 50%, transparent 70%);
-  background-size: 200% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  -webkit-text-fill-color: transparent;
-  color: transparent;
-  opacity: 0.7;
-  animation: title-sheen 4.5s ease-in-out infinite;
-  pointer-events: none;
-}
-@keyframes title-sheen {
-  0%, 100% { background-position: -200% 0; }
-  50%      { background-position: 200% 0; }
-}
-
-/* Play button: gentle breathing glow so the eye lands on it */
-#play-btn {
-  box-shadow: 0 0 0 0 var(--theme-accent);
-  animation: play-pulse 2.4s ease-in-out infinite;
-}
-@keyframes play-pulse {
-  0%, 100% { box-shadow: 0 6px 22px rgba(0,0,0,0.45), 0 0 0 rgba(0,0,0,0); }
-  50%      { box-shadow: 0 6px 26px rgba(0,0,0,0.55), 0 0 34px -6px var(--theme-accent); }
-}
-#play-btn:hover { animation: none; }
 
 /* Critical health: the bar pulses red when low */
 #health-fill.critical {
@@ -901,25 +617,6 @@ body {
   text-shadow: 0 0 24px rgba(255, 200, 0, 0.6);
 }
 
-/* Vintage vehicle SVG icons (menu + shop) — tinted with the theme accent */
-.vc-icon, .shop-icon {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.veh-svg {
-  width: 64px;
-  height: auto;
-  color: var(--theme-accent);
-  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
-  transition: color 0.2s, transform 0.2s;
-}
-.shop-icon .veh-svg { width: 50px; }
-.vehicle-card:hover .veh-svg,
-.shop-card:hover .veh-svg { transform: translateY(-1px); }
-.vehicle-card.selected .veh-svg,
-.shop-card.selected .veh-svg { color: #ffffff; }
-
 /* Keyboard accessibility: visible focus ring on interactive controls */
 #play-btn:focus-visible,
 #respawn-btn:focus-visible,
@@ -932,9 +629,9 @@ body {
 
 /* Respect users who prefer reduced motion */
 @media (prefers-reduced-motion: reduce) {
-  #play-btn, #menu-title::after, #health-fill.critical,
+  #play-btn, #health-fill.critical,
   #coin-counter.bump, #winner-crown, #winner-subtitle,
-  #menu-screen::before, #connection-status .cs-dot {
+  #connection-status .cs-dot {
     animation: none !important;
   }
 }
@@ -1213,55 +910,20 @@ body {
   color: #ffcc00 !important;
 }
 
-/* Landscape Hint for Mobile */
-#landscape-hint {
-  display: none;
-}
-
-@media (max-width: 900px) and (hover: none) {
-  #landscape-hint {
-    display: block !important;
-    font-size: 12px;
-    color: #00ffff;
-    margin-top: 18px;
-    letter-spacing: 1px;
-    font-weight: 600;
-    opacity: 0.8;
-  }
-}
-
-/* Adjust Main Menu for Landscape/Short screens */
-@media (max-height: 500px) {
-  #menu-content { margin: auto; padding-top: 20px; padding-bottom: 20px; }
-  #menu-title { font-size: 36px; letter-spacing: 2px; }
-  #menu-subtitle { font-size: 11px; margin-bottom: 15px; }
-  #name-section { margin-bottom: 15px; }
-  #player-name { padding: 6px 12px; font-size: 15px; }
-  #vehicle-section { margin-bottom: 15px; }
-  .vehicle-card { width: 105px; padding: 10px; }
-  .vc-icon { font-size: 24px; margin-bottom: 4px; }
-  .vc-name { font-size: 11px; margin-bottom: 6px; }
-  #play-btn { padding: 10px 30px; font-size: 18px; }
-  #landscape-hint { margin-top: 10px !important; }
-}
-
-/* Adjust for Portrait Mobile (narrow width) */
 @media (max-width: 768px) {
-  #menu-content { padding-top: 30px; padding-bottom: 30px; margin: auto; }
-  #menu-title { font-size: 42px; letter-spacing: 2px; }
-  #player-name { width: 100%; max-width: 280px; }
-  #vehicle-grid { flex-wrap: wrap; gap: 10px; }
-  .vehicle-card { width: calc(50% - 5px); }
-
   /* Wasted Screen */
   #death-overlay { justify-content: flex-start; padding-top: 40px; padding-bottom: 40px; }
   #death-title { font-size: 48px; letter-spacing: 4px; }
   #death-shop { width: 95%; padding: 12px; }
-  #shop-grid { grid-template-columns: repeat(2, 1fr); gap: 8px; }
-  .shop-card { padding: 10px 4px; }
-  .shop-icon { font-size: 28px; }
+  #shop-grid { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }
   #respawn-btn { margin-top: 20px; font-size: 16px; padding: 12px 30px; }
 }
+
+@media (max-width: 480px) {
+  #winner-banner { width: 92vw; padding: 24px 14px; box-sizing: border-box; }
+}
+
+#btn-hand { font-size: 14px; font-weight: 800; letter-spacing: 0.5px; }
 
 /* ============================================================================
    TOUCH HUD — status sits top left, so the bottom belongs to the thumbs
@@ -1311,27 +973,20 @@ body {
 
 /* Phone held sideways: every menu fits without scrolling */
 @media (orientation: landscape) and (max-height: 500px) {
-  #menu-screen, #death-overlay, #ctrl-panel-overlay { height: 100dvh; }
+  #death-overlay, #ctrl-panel-overlay { height: 100dvh; }
 
-  #menu-content { padding: 10px 20px; }
-  #menu-title { font-size: 30px; line-height: 1.1; }
-  #menu-subtitle, #vehicle-section > label, #landscape-hint { display: none !important; }
-  #name-section { display: flex; justify-content: center; align-items: center; gap: 12px; margin: 8px 0 12px; }
-  #name-section label { margin: 0; }
-  #player-name { width: 200px; }
-  #vehicle-section { margin-bottom: 12px; }
-  #vehicle-grid { flex-wrap: nowrap; }
-  .vehicle-card { width: 110px; padding: 8px; }
+  #map-vote { margin-top: 8px; flex-wrap: nowrap; } .vote-btn { padding: 6px 9px; font-size: 11px; white-space: nowrap; }
+  #winner-banner { padding: 14px 24px; max-width: 96vw; box-sizing: border-box; }
+  #winner-crown { font-size: 34px; } #winner-name { font-size: 26px; line-height: 1.15; }
 
   #death-overlay { justify-content: safe center; padding: 6px 0; gap: 4px; }
   #death-title { font-size: 30px; line-height: 1.1; }
   #death-killer { font-size: 13px; margin-bottom: 2px; }
   #death-shop { padding: 8px 14px 10px; }
   #shop-header { margin-bottom: 8px; }
-  #shop-grid { grid-template-columns: repeat(4, 1fr); }
-  .shop-card { padding: 6px 4px; }
-  .shop-icon { font-size: 22px; margin-bottom: 2px; }
-  .shop-stats { margin-bottom: 2px; }
+  #shop-grid { grid-template-columns: repeat(auto-fill, minmax(88px, 1fr)); gap: 6px; }
+  .shop-card { padding: 1px 5px 4px; }
+  .shop-price { margin-top: 2px; font-size: 11px; }
   #respawn-btn { margin-top: 6px; padding: 9px 36px; font-size: 16px; }
 
   #ctrl-panel-box { width: min(92vw, 560px); padding: 12px 16px; gap: 10px; }
@@ -1344,14 +999,6 @@ body {
 }
 
 /* Small phone held upright */
-@media (orientation: portrait) and (max-height: 760px) {
-  #menu-screen { height: 100dvh; }
-  #menu-content { padding: 16px 16px; }
-  #menu-title { font-size: 36px; }
-  #menu-subtitle { margin-bottom: 14px; font-size: 11px; }
-  #name-section, #vehicle-section { margin-bottom: 14px; }
-  #name-section label, #vehicle-section > label { margin-bottom: 8px; }
-  .vehicle-card { padding: 8px; }
-  .vc-name { margin-bottom: 6px; }
-  #landscape-hint { margin-top: 10px; }
+@media (orientation: landscape) and (max-height: 335px) {
+  .vote-btn { padding: 6px; font-size: 10px; }
 }

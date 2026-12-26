@@ -1,6 +1,7 @@
 // ============================================================================
 // World.js — 3D Arena: ground, sky, walls, obstacles, trees, sand, pits,
-//            river, wooden bridges, ramps. Supports 3 themed environments.
+//            river, wooden bridges, ramps. Supports 4 themed environments
+//            (what only the city has is in City.js).
 // Arena: 300×300 units (maps to server's 3000×3000 ÷ 10)
 // ============================================================================
 import * as THREE from 'three';
@@ -9,6 +10,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { ARENA_SIZE, HALF, BRIDGES, RAMPS, buildLayout, createSeededRng } from '../../shared/layout.mjs';
 import { modelParts } from './Models.js';
 import { makeSurfaceTextures, fbm, getContactShadowMaterial } from './Graphics.js';
+import { City } from './City.js';
 
 // Theme definitions
 const THEMES = {
@@ -42,6 +44,15 @@ const THEMES = {
         groundLabel: 'storm',
         surface: { style: 'streaks', colorA: '#2c2c2f', colorB: '#5c5c61', rough: [0.55, 0.95] },
         tuftColor: 0x5d5a55, tuftCount: 700, pebbleColor: 0x505056
+    },
+    city: {
+        night: true, skyElevation: 52, skyAzimuth: 145,     // the "sun" is a pale moon
+        fogColor: 0x241a38, fogDensity: 0.0036,
+        ambientColor: 0x6f6aa8, sunColor: 0x9db4ff, sunIntensity: 0.75, groundLight: 0x59324a,
+        environment: 0.85,
+        groundLabel: 'city',
+        surface: { style: 'slabs', colorA: '#26272e', colorB: '#565962', rough: [0.16, 0.8] },
+        tuftColor: 0, tuftCount: 0, pebbleColor: 0x3c3e46, pebbleCount: 260
     }
 };
 
@@ -53,7 +64,7 @@ export class World {
         this.quality = quality;
         // Positions come from the shared layout (the server uses the same one);
         // these generators only vary looks.
-        this.layout = buildLayout(seed);
+        this.layout = buildLayout(seed, theme);
         this.rng = createSeededRng(seed);
         this.decorRng = createSeededRng((seed ^ 0x3c6ef372) >>> 0);
         this.scatterRng = createSeededRng((seed ^ 0x5bd1e995) >>> 0);
@@ -63,6 +74,8 @@ export class World {
         this._meshes = []; // track all added meshes for cleanup
         this._ranged = []; // { mesh, range }: small things hidden when far away
         this._contactSpots = []; // [x, z, radius] for baked contact shadows
+
+        this.city = this.theme.night ? new City(this, seed) : null;
 
         this._createMaterials();
         this._createGround();
@@ -79,6 +92,7 @@ export class World {
         this._createSky();
         this._setupLighting();
         this._setupFog();
+        if (this.city) { this.city.streets(); this.city.canalLights(); this.city.rain(); this.city.setQuality(quality); }
     }
 
     /** Tear down all world objects so a new world can be built */
@@ -86,6 +100,7 @@ export class World {
         // Remove all tracked objects now, but free GPU memory a little later: if the
         // old materials went first, three.js would drop their compiled shaders and the
         // next world would have to recompile every one (a multi-second freeze).
+        this.city?.destroy();
         const old = this._meshes, mats = [this._waterPhysicalMat, this._waterStandardMat];
         old.forEach(obj => this.scene.remove(obj));
         const disposeMat = m => { if (m && !m.userData.shared) m.dispose(); };
@@ -134,7 +149,7 @@ export class World {
         const mat = (o) => new THREE.MeshStandardMaterial({ vertexColors: true, ...o });
         const rockMat = (color) => mat({ color, map: rock.map, normalMap: rock.normalMap, roughnessMap: rock.roughnessMap, normalScale: new THREE.Vector2(1.2, 1.2), metalness: 0.02 });
         const wood = this._createWoodTexture();
-        const [rockC, leafC] = { wasteland: [0xb08a66, 0x8a8a40], toxic: [0x8f9a80, 0x6f9440], storm: [0x8a8a96, 0x5c6658] }[this.themeName] || [0x8a8a82, 0x6f9440];
+        const [rockC, leafC] = { wasteland: [0xb08a66, 0x8a8a40], toxic: [0x8f9a80, 0x6f9440], storm: [0x8a8a96, 0x5c6658], city: [0x767a86, 0x5c6658] }[this.themeName] || [0x8a8a82, 0x6f9440];
         this._mats = {
             Rock: rockMat(rockC),
             Wood: mat({ color: 0xc8b8a4, map: wood, bumpMap: wood, bumpScale: 1.5, roughness: 0.88 }),
@@ -147,6 +162,11 @@ export class World {
             // Lantern bulbs glow through bloom only; no real light, to keep shading cheap.
             Lamp: new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffb060, emissiveIntensity: 4.0 })
         };
+        if (this.city) {                // painted steel that shines in the rain, hazard stripes that glow
+            this._mats.Wood.color.set(0x5a5d68); this._mats.Wood.roughness = 0.35;
+            this._mats.Steel.color.set(0x4a5160); this._mats.Steel.roughness = 0.4;
+            this._mats.Hazard.emissive.set(0xffa018); this._mats.Hazard.emissiveIntensity = 1.3;
+        }
         this._mountainMat = rockMat(this._mats.Rock.color.clone().multiplyScalar(0.85));
     }
 
@@ -240,7 +260,7 @@ export class World {
     _createSandPatches() {
         const rng = this.rng, SEG = 40, RINGS = [0, 0.45, 0.68, 0.84, 0.94, 1.04], FADE = [0.95, 0.95, 0.85, 0.55, 0.22, 0];
         const pos = [], col = [], uv = [], idx = [], stones = [], c = new THREE.Color();
-        const [h, sat, light] = { wasteland: [0.09, 0.38, 0.36], toxic: [0.13, 0.22, 0.26], storm: [0.62, 0.05, 0.24] }[this.themeName] || [0.09, 0.35, 0.36];
+        const [h, sat, light] = { wasteland: [0.09, 0.38, 0.36], toxic: [0.13, 0.22, 0.26], storm: [0.62, 0.05, 0.24], city: [0.62, 0.12, 0.30] }[this.themeName] || [0.09, 0.35, 0.36];
         for (const { x, z, radius } of this.layout.sand) {
             const base = pos.length / 3, w = [rng() * 6, rng() * 6, rng() * 6];
             c.setHSL(h + rng() * 0.03, sat + rng() * 0.08, light + rng() * 0.05);
@@ -264,14 +284,14 @@ export class World {
         geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
         geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 4));
         geo.setIndex(idx);
-        const sand = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({
+        const sand = new THREE.Mesh(geo, this.city ? this.city.puddleMaterial() : new THREE.MeshStandardMaterial({
             vertexColors: true, transparent: true, depthWrite: false, roughness: 0.95, side: THREE.DoubleSide,
             normalMap: this._rockTex.normalMap, normalScale: new THREE.Vector2(0.35, 0.35), polygonOffset: true, polygonOffsetFactor: -1
         }));
         sand.position.y = 0.012;
         sand.receiveShadow = true;
         this._add(sand);
-        this._instances('pebble', stones.filter(s => Math.abs(s.z - HALF) > 13));
+        if (!this.city) this._instances('pebble', stones.filter(s => Math.abs(s.z - HALF) > 13));
     }
 
     // ========================================================================
@@ -279,6 +299,7 @@ export class World {
     // ========================================================================
 
     _createTrees() {
+        if (this.city) return this.city.streetLamps();
         const alive = this.themeName === 'toxic', kinds = alive ? 2 : 3;
         const rows = Array.from({ length: kinds }, () => []);
         for (const { x, z, height, rotY, seed } of this.layout.trees) {
@@ -296,7 +317,7 @@ export class World {
     /** Lava pits: molten cracks under drifting crust, a scorched ragged rim and rubble. */
     _createPits() {
         const mat = this._lavaMat = new THREE.ShaderMaterial({
-            uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 } }]),
+            uniforms: THREE.UniformsUtils.merge([THREE.UniformsLib.fog, { uTime: { value: 0 }, uHue: { value: new THREE.Matrix3() } }]),
             fog: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3,
             vertexShader: `varying vec2 vP; varying vec3 vView; varying float vR;
                 #include <fog_pars_vertex>
@@ -304,7 +325,7 @@ export class World {
                     vec4 mvPosition = viewMatrix * w; gl_Position = projectionMatrix * mvPosition;
                     #include <fog_vertex>
                 }`,
-            fragmentShader: `uniform float uTime; varying vec2 vP; varying vec3 vView; varying float vR;
+            fragmentShader: `uniform float uTime; uniform mat3 uHue; varying vec2 vP; varying vec3 vView; varying float vR;
                 #include <fog_pars_fragment>
                 float h(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5); }
                 float n(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h(i), h(i + vec2(1,0)), f.x), mix(h(i + vec2(0,1)), h(i + 1.), f.x), f.y); }
@@ -321,12 +342,13 @@ export class World {
                     vec3 c = mix(wall, molten, inside);
                     float out_ = smoothstep(0., .42, edge); c = mix(c, vec3(.045, .032, .024), smoothstep(-.02, .06, edge));
                     c += vec3(.55, .09, .012) * exp(-max(0., edge) * 9.) * (.85 + .15 * sin(uTime * 2.3)) * step(0., edge);
-                    gl_FragColor = vec4(c, (1. - out_) * (.98 - .25 * smoothstep(0., .3, edge) * n(vP * vR * 3.)));
+                    gl_FragColor = vec4(uHue * c, (1. - out_) * (.98 - .25 * smoothstep(0., .3, edge) * n(vP * vR * 3.)));
                     #include <tonemapping_fragment>
                     #include <colorspace_fragment>
                     #include <fog_fragment>
                 }`
         });
+        if (this.city) mat.uniforms.uHue.value.set(0.10, 0.32, 0, 0.05, 0.50, 0.1, 0.62, 0.5, 0.2);    // a burst power line: violet to white-blue
         const geo = new THREE.CircleGeometry(1.5, 40).rotateX(-Math.PI / 2), rubble = [], rng = this.rng;
         for (const { x, z, radius } of this.layout.pits) {
             const pit = new THREE.Mesh(geo, mat);
@@ -370,6 +392,12 @@ export class World {
                 foamColor: 'rgba(150,150,150,0.5)', flowColor: 'rgba(100,100,100,0.2)',
                 bedColor: 0x030303, bankColor: 0x1a1a1a,
                 emissive: new THREE.Color(0x111111), lightColor: 0x888888
+            },
+            city: {
+                deepColor: 0x0a1430, shallowColor: 0x24346a,
+                foamColor: 'rgba(130,160,255,0.4)', flowColor: 'rgba(255,60,160,0.22)',
+                bedColor: 0x07080f, bankColor: 0x44464f,
+                emissive: new THREE.Color(0x0a1238), lightColor: 0x4466ff
             }
         };
         const tc = themes[this.themeName] || themes.wasteland;
@@ -448,7 +476,7 @@ export class World {
         [-1, 1].forEach(side => {
             const foamMat = new THREE.MeshBasicMaterial({
                 color: 0xffffff,
-                transparent: true, opacity: this.themeName === 'storm' ? 0.06 : 0.14,
+                transparent: true, opacity: this.themeName === 'storm' || this.city ? 0.06 : 0.14,
                 map: this._foamTex, depthWrite: false
             });
             const foam = new THREE.Mesh(
@@ -496,7 +524,7 @@ export class World {
         bank.receiveShadow = true;
         this._add(bank);
         const nearBridge = (it) => BRIDGES.some(b => Math.abs(it.x - b.x) < b.w / 2 + 0.6);
-        this._instances('pebble', stones.filter(it => !nearBridge(it)), { shadow: false, range: 150, material: this._mats.Rock });
+        if (!this.city) this._instances('pebble', stones.filter(it => !nearBridge(it)), { shadow: false, range: 150, material: this._mats.Rock });
     }
 
     /** High: refractive water (transmission) that shows the river bed and stones
@@ -526,6 +554,7 @@ export class World {
     setQuality(quality) {
         this.quality = quality;
         if (this._waterMesh) this._waterMesh.material = this._waterMaterialFor(quality);
+        this.city?.setQuality(quality);
     }
 
     // ========================================================================
@@ -547,7 +576,7 @@ export class World {
             color: t.pebbleColor, normalMap: this._rockTex.normalMap, roughnessMap: this._rockTex.roughnessMap, roughness: 1.0
         });
         const pebbleX = [];
-        for (let i = 0; i < 4000 && pebbleX.length < 900; i++) {
+        for (let i = 0; i < 4000 && pebbleX.length < (t.pebbleCount ?? 900); i++) {
             const x = 4 + rng() * (ARENA_SIZE - 8), z = 4 + rng() * (ARENA_SIZE - 8);
             if (density(x, z) < 0.45 + rng() * 0.2 || blocked(x, z, 1)) continue;
             const r = 0.08 + Math.pow(rng(), 3) * 0.35;
@@ -579,7 +608,7 @@ export class World {
 
         // ---- River-bed stones (visible through the refractive water on High) ----
         const bedX = [];
-        for (let i = 0; i < 160; i++) {
+        for (let i = 0; i < (this.city ? 0 : 160); i++) {
             bedX.push([4 + rng() * (ARENA_SIZE - 8), HALF + (rng() - 0.5) * 22, 0.25 + rng() * 0.6, rng() * Math.PI, 0.6 + rng() * 0.5]);
         }
         this._scatter(pebbleGeo, pebbleMat, bedX.map(([x, z, r, rotY, tint]) => ({ x, y: -1.0, z, rotY, sx: r, sy: r * 0.5, sz: r, tint })), { shadow: false, range: 120 });
@@ -697,6 +726,7 @@ export class World {
 
     /** Mountain ring outside the invisible wall. */
     _createWalls() {
+        if (this.city) return this.city.skyline();
         const rows = [[], [], [], []];
         for (const it of this.layout.mountains)
             rows[Math.floor(it.variant * 4)].push({ x: it.x, y: -2, z: it.z, rotY: it.rotY, sx: it.radius, sy: it.height, sz: it.radius, tint: it.tint });
@@ -704,6 +734,7 @@ export class World {
     }
 
     _createObstacles() {
+        if (this.city) return this.city.obstacles();
         const rows = [[], [], []];
         for (const { x, z, radius: r, rotY, seed } of this.layout.boulders) {
             rows[seed % 3].push({ x, z, rotY: rotY * 2, sx: r, sy: r, sz: r, tint: 0.85 + ((seed >>> 8) % 100) / 330 });
@@ -753,12 +784,13 @@ export class World {
     // ========================================================================
 
     _createSky() {
+        const t = this.theme;
+        this.sunPosition = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - t.skyElevation), THREE.MathUtils.degToRad(t.skyAzimuth));
+        if (this.city) { this._add(this.city.sky(t.fogColor)); return; }
+
         this.sky = new Sky();
         this.sky.scale.setScalar(450000);
         this.scene.add(this.sky);
-
-        this.sunPosition = new THREE.Vector3();
-        const t = this.theme;
 
         const uniforms = this.sky.material.uniforms;
         uniforms['turbidity'].value    = t.skyTurbidity;
@@ -766,9 +798,6 @@ export class World {
         uniforms['mieCoefficient'].value   = 0.005;
         uniforms['mieDirectionalG'].value  = 0.8;
 
-        const phi   = THREE.MathUtils.degToRad(90 - t.skyElevation);
-        const theta = THREE.MathUtils.degToRad(t.skyAzimuth);
-        this.sunPosition.setFromSphericalCoords(1, phi, theta);
         uniforms['sunPosition'].value.copy(this.sunPosition);
     }
 
@@ -782,10 +811,10 @@ export class World {
         const amb = new THREE.AmbientLight(t.ambientColor, 0.35); // low: the studio environment supplies soft fill
         this.scene.add(amb); this._lights.push(amb);
 
-        const hemi = new THREE.HemisphereLight(t.ambientColor, 0x333333, 0.65); // Boosted hemi light
+        const hemi = new THREE.HemisphereLight(t.ambientColor, t.groundLight ?? 0x333333, 0.65); // Boosted hemi light
         this.scene.add(hemi); this._lights.push(hemi);
 
-        const sun = new THREE.DirectionalLight(t.sunColor, 2.8); // Boosted sun intensity
+        const sun = new THREE.DirectionalLight(t.sunColor, t.sunIntensity ?? 2.8); // Boosted sun intensity
         sun.position.copy(this.sunPosition).multiplyScalar(200);
         sun.target.position.set(HALF, 0, HALF);
         sun.position.add(sun.target.position);
@@ -826,6 +855,7 @@ export class World {
         }
         const t = (this._time = (this._time || 0) + delta);
         this._lavaMat.uniforms.uTime.value = t;
+        this.city?.update(delta, focus);
 
         // ---- Main water flow (scroll along X axis = river direction) ----
         if (this.waterTexture) {

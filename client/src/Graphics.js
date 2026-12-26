@@ -73,7 +73,8 @@ const _surfaceCache = new Map();
 
 /**
  * Build a matched colour + normal + roughness set from one procedural height field.
- *   style: 'cracked' (dry ground), 'puddles' (wet patches), 'streaks' (ash), 'rock', 'water'
+ *   style: 'cracked' (dry ground), 'puddles' (wet patches), 'streaks' (ash), 'rock', 'water',
+ *          'asphalt', 'slabs' (paving)
  * Returns { map, normalMap, roughnessMap } (map is omitted for 'water').
  */
 export function makeSurfaceTextures({
@@ -102,6 +103,14 @@ export function makeSurfaceTextures({
             } else if (style === 'rock') {
                 const facet = fbm(x, y, { px: period, octaves: 4, seed: seed + 9, ridged: true });
                 h = h * 0.55 + facet * 0.45; s = h; r = 0.35 + (1 - facet) * 0.5;
+            } else if (style === 'asphalt') {           // fine grit, damp hollows
+                const w = _smooth(0.42, 0.62, fbm(x, y, { px: 3, octaves: 3, seed: seed + 3 }));
+                s = h * 0.5 + _hash(i, j, seed) * 0.35 - w * 0.2; h = h * 0.35 + _hash(i, j, seed + 1) * 0.10 * (1 - w); r = 0.75 - w * 0.7;
+            } else if (style === 'slabs') {             // paving stones, 8 × 16 to the tile, staggered
+                const row = Math.floor(y * 16), gx = (x * 8 + (row % 2) * 0.5) % 8, fx = gx % 1, fy = (y * 16) % 1;
+                const joint = Math.min(_smooth(0, 0.04, Math.min(fx, 1 - fx)), _smooth(0, 0.08, Math.min(fy, 1 - fy)));
+                const w = _smooth(0.45, 0.65, fbm(x, y, { px: 3, octaves: 3, seed: seed + 3 })), stone = _hash(Math.floor(gx), row, seed + 5);
+                s = (h * 0.45 + stone * 0.4) * (0.35 + 0.65 * joint) - w * 0.12; h = h * 0.12 + joint * 0.16 + stone * 0.02; r = (0.7 - w * 0.6) * (0.5 + 0.5 * joint);
             } else if (style === 'water') {
                 h = fbm(x, y, { px: period, octaves: 4, seed }) * 0.7 + fbm(x, y, { px: period * 2, py: period, octaves: 3, seed: seed + 11 }) * 0.3;
             }
@@ -315,7 +324,8 @@ const GradeShader = {
 const GRADES = {
     wasteland: { lift: [0.025, 0.012, 0.0], gain: [1.06, 1.0, 0.9], saturation: 1.12, contrast: 1.07 },
     toxic:     { lift: [0.0, 0.018, 0.022], gain: [1.0, 1.0, 0.95], saturation: 0.95, contrast: 1.08 },
-    storm:     { lift: [0.005, 0.01, 0.025], gain: [0.94, 0.97, 1.05], saturation: 0.86, contrast: 1.12 }
+    storm:     { lift: [0.005, 0.01, 0.025], gain: [0.94, 0.97, 1.05], saturation: 0.86, contrast: 1.12 },
+    city:      { lift: [0.012, 0.004, 0.034], gain: [1.03, 0.98, 1.08], saturation: 1.18, contrast: 1.06, blur: 2.4 }     // less miniature blur: the signs should be readable
 };
 
 // ============================================================================
@@ -405,6 +415,7 @@ export class PostFX {
         const u = this.grade.uniforms;
         u.lift.value.fromArray(g.lift); u.gain.value.fromArray(g.gain);
         u.saturation.value = g.saturation; u.contrast.value = g.contrast;
+        this.tiltH.uniforms.amount.value = this.tiltV.uniforms.amount.value = g.blur ?? 5;
     }
 
     /** Keep the tilt-shift focus band on a world point (the player's car). */

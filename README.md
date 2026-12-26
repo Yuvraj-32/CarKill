@@ -4,8 +4,16 @@
 
 ## Features
 - 3D chase-camera perspective
-- 4 vehicle types (Car, Pickup, Van, Tank) with front spikes
-- Realistic environment with trees, sand patches, and pit traps
+- 11 vehicles, from a fragile supercar to a battle bus, each with its own speed,
+  launch, health and ramming power. Any of them is free to start with; after a wreck
+  the better ones cost coins
+- A live 3D garage as the start screen: turn the vehicle, flick through the others,
+  and the stage changes with the chosen map
+- 4 maps: Wasteland, Toxic Zone, Ash Storm and Neon Rain (a city square at night,
+  in the rain, with slightly slippery streets)
+- Pick a map on the start screen: an empty arena loads it straight away, otherwise
+  it counts as your vote for the next round
+- Handbrake (Space, or DRIFT on a phone) for sliding around corners
 - Real-time multiplayer via WebSockets
 - Leaderboard, kill feed, speedometer HUD
 - **Server-authoritative** combat, coins, and movement (cheat-resistant)
@@ -33,16 +41,22 @@ The server reads `process.env.PORT` and falls back to `3000`, so it works on
 either host without code changes.
 
 ## Architecture
-- `shared/` — code used by both sides: vehicle data, arena layout, the Rapier
+- `shared/` — code used by both sides: vehicle and map lists, arena layout, the Rapier
   physics (suspension, tyre grip, 60 ticks/s) and client-side prediction.
 - `server/` — runs the real simulation. `GameRoom` owns health, damage, coins,
-  hazards and the round timer. Browsers only send steering and throttle.
-- `client/src/` — Three.js rendering, effects, HUD, audio, mobile controls. The
+  hazards, map votes and the round timer. Browsers only send steering, throttle
+  and handbrake.
+- `client/src/` — Three.js rendering, effects, HUD, audio, mobile controls
+  (`City.js` is everything special to Neon Rain). The
   own car is predicted locally, then gently corrected from server snapshots.
 - `blender/` — Python scripts that model every vehicle and prop in Blender and
   export them to `client/assets/models/*.glb`. Run `build_vehicles.py` or
-  `build_scenery.py` inside Blender to rebuild; `vehikill_garage.blend` shows all
-  four vehicles.
+  `build_scenery.py` inside Blender to rebuild; `vehikill_garage.blend` shows the
+  first four vehicles.
+- To add a vehicle: model it (`blender/cars2.py`), then add a row to
+  `shared/vehicles.mjs`, a `LOOK` entry in `client/src/Car.js` and a picture in
+  `client/assets/thumbs/`. Menu, shop and tests pick it up from there. Vehicle models
+  are downloaded only when somebody uses them.
 - `tests/` — `npm test` checks physics, game rules and prediction.
 
 Press **G** in game (or ⚙ on a phone) to change graphics quality. The drawing

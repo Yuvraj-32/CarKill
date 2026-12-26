@@ -95,6 +95,29 @@ export class AudioManager {
         this.driftNoise.start();
     }
 
+    /** Steady rain: the drift noise again, softer and duller. */
+    setRain(on) {
+        if (!this.ctx) return;
+        if (on && !this.rainGain) {
+            const src = this.ctx.createBufferSource(), low = this.ctx.createBiquadFilter(), high = this.ctx.createBiquadFilter();
+            src.buffer = this.driftNoise.buffer; src.loop = true; src.playbackRate.value = 0.8;
+            low.type = 'lowpass'; low.frequency.value = 3800; high.type = 'highpass'; high.frequency.value = 500;
+            this.rainGain = this.ctx.createGain(); this.rainGain.gain.value = 0;
+            src.connect(high).connect(low).connect(this.rainGain).connect(this.sfxGain); src.start();
+        }
+        this.rainGain?.gain.setTargetAtTime(on ? 0.05 : 0, this.ctx.currentTime, 0.8);
+    }
+
+    /** A low roll, some seconds after the flash. */
+    playThunder(delay = 1) {
+        if (!this.ctx || this.ctx.state !== 'running') return;
+        const at = this.ctx.currentTime + delay, src = this.ctx.createBufferSource(), low = this.ctx.createBiquadFilter(), g = this.ctx.createGain();
+        src.buffer = this.driftNoise.buffer; src.loop = true; src.playbackRate.value = 0.35; low.type = 'lowpass';
+        low.frequency.setValueAtTime(260, at); low.frequency.exponentialRampToValueAtTime(60, at + 3);
+        g.gain.setValueAtTime(0, at); g.gain.linearRampToValueAtTime(0.7, at + 0.12); g.gain.linearRampToValueAtTime(0.3, at + 0.6); g.gain.linearRampToValueAtTime(0.5, at + 0.9); g.gain.exponentialRampToValueAtTime(0.001, at + 3.4);
+        src.connect(low).connect(g).connect(this.sfxGain); src.start(at); src.stop(at + 3.5);
+    }
+
     updateEngine(speed, maxSpeed, isDrifting) {
         if (!this.ctx || this.ctx.state !== 'running') return;
 

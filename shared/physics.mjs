@@ -13,16 +13,19 @@ export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
 export const GRAVITY = 18;              // stronger than Earth: keeps the small arena punchy
 
-const NEUTRAL = Object.freeze({ throttle: 0, steer: 0 });
+const NEUTRAL = Object.freeze({ throttle: 0, steer: 0, hand: 0 });
 const STEER_RATE = 5.5;                 // rad/s the front wheels can swing
 const FLIP_SECONDS = 1.4;               // upside down this long → set back on its wheels
 const STUCK_SECONDS = 2;                // on the pedal this long without moving → hop free
+const DRIFT = {                         // handbrake: the locked rear tyres let go, so the tail swings out
+    rearGrip: 0.42, brake: 5, lock: 1.5, letGo: 0.12, catchUp: 0.45     // last two: seconds to lose and regain grip
+};
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /** Turn anything a client sends into a safe input. */
 export function cleanInput(i) {
     const n = (v) => (Number.isFinite(v) ? clamp(v, -1, 1) : 0);
-    return i ? { throttle: n(i.throttle), steer: n(i.steer) } : NEUTRAL;
+    return i ? { throttle: n(i.throttle), steer: n(i.steer), hand: i.hand ? 1 : 0 } : NEUTRAL;
 }
 
 const yawQuat = (yaw) => ({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) });
@@ -36,6 +39,7 @@ export class ArenaPhysics {
     constructor(RAPIER, layout) {
         this.R = RAPIER;
         this.layout = layout;
+        this.grip = layout.grip ?? 1;   // wet roads hold less
         this.world = new RAPIER.World({ x: 0, y: -GRAVITY, z: 0 });
         this.world.timestep = DT;
         this.events = new RAPIER.EventQueue(true);
@@ -102,10 +106,10 @@ export class ArenaPhysics {
             .setLinearDamping(0.02).setAngularDamping(0.7).setCanSleep(false).setCcdEnabled(true));
 
         // Body shell: chamfered nose and tail so ramps don't snag it.
-        const y0 = 0.36, y1 = 0.62, y2 = 0.36 + s.bodyH, y3 = y2 + s.cabinH, yTop = Math.max(y2, 1.05), pts = [];
+        const y0 = s.clear ?? 0.36, y1 = y0 + 0.26, nose = s.nose ?? 0.55, y2 = 0.36 + s.bodyH, y3 = y2 + s.cabinH, yTop = Math.max(y2, 1.05), pts = [];
         for (const sx of [-1, 1]) pts.push(
-            sx * hW, y0, hL - 0.75, sx * hW, y0, -hL + 0.5, sx * hW, y1, hL + 0.55, sx * hW, y1, -hL,
-            sx * hW, yTop, hL + 0.5, sx * hW, yTop, -hL,       // upright bull-bar: shoves, never scoops
+            sx * hW, y0, hL - 0.75, sx * hW, y0, -hL + 0.5, sx * hW, y1, hL + nose, sx * hW, y1, -hL,
+            sx * hW, yTop, hL + nose - 0.05, sx * hW, yTop, -hL,       // upright bull-bar: shoves, never scoops
             sx * hW * 0.8, y3, hL * 0.25, sx * hW * 0.8, y3, -hL * 0.6);
         const collider = this.world.createCollider(ColliderDesc.convexHull(new Float32Array(pts))
             .setDensity(0).setFriction(0.25).setRestitution(0.18).setActiveEvents(ActiveEvents.COLLISION_EVENTS), body);
@@ -120,11 +124,10 @@ export class ArenaPhysics {
             v.setWheelSuspensionRelaxation(i, damp * 0.5);
             v.setWheelMaxSuspensionTravel(i, s.travel * 0.9);
             v.setWheelMaxSuspensionForce(i, m * GRAVITY * 3);
-            v.setWheelFrictionSlip(i, w.front ? s.grip * 0.97 : s.grip * 1.06);   // mild, safe understeer
             v.setWheelSideFrictionStiffness(i, 1.0);
         });
 
-        const car = { id, type, spec: s, body, collider, vehicle: v, input: NEUTRAL, steer: 0, flipped: 0, stuck: 0, hops: 0, anchor: { x, z }, enabled: true,
+        const car = { id, type, spec: s, body, collider, vehicle: v, input: NEUTRAL, steer: 0, slide: 0, flipped: 0, stuck: 0, hops: 0, anchor: { x, z }, enabled: true,
                       prevVel: { x: 0, y: 0, z: 0 }, wheelBase: s.bodyL * 0.7, fresh: true };
         this.cars.set(id, car);
         this._byCollider.set(collider.handle, car);
@@ -145,7 +148,7 @@ export class ArenaPhysics {
         if (!car) return;
         car.body.setTranslation({ x, y, z }, true); car.body.setRotation(yawQuat(yaw), true);
         car.body.setLinvel({ x: 0, y: 0, z: 0 }, true); car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        car.steer = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
+        car.steer = 0; car.slide = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
     }
 
     /** Take a wreck out of the simulation (or bring it back). */
@@ -179,15 +182,20 @@ export class ArenaPhysics {
             else if (speed > -s.maxSpeed * 0.3) force = s.mass * s.accel * 0.55 * input.throttle;
         } else brake = abs < 0.6 ? 3 : 1.4;                 // engine braking; hold still when stopped
 
+        // Handbrake: `slide` runs from 0 (gripping) to 1 (rear tyres sliding).
+        car.slide = clamp(car.slide + (input.hand ? DT / DRIFT.letGo : -DT / DRIFT.catchUp), 0, 1);
+        const grip = s.grip * this.grip, rear = 1 - car.slide * (1 - DRIFT.rearGrip * (s.tail ?? 1));
+
         // Steering: the lock shrinks with speed to what the tyres can hold.
-        const lock = Math.min(0.58, Math.atan(car.wheelBase * s.grip * GRAVITY * 0.8 / Math.max(abs * abs, 1)));
+        const lock = Math.min(0.58, (1 + car.slide * (DRIFT.lock - 1)) * Math.atan(car.wheelBase * grip * GRAVITY * 0.8 / Math.max(abs * abs, 1)));
         const want = input.steer * lock, d = STEER_RATE * DT * 0.6;
         car.steer += clamp(want - car.steer, -d, d);
 
         for (let i = 0; i < 4; i++) {
             v.setWheelSteering(i, i < 2 ? car.steer : 0);
             v.setWheelEngineForce(i, force / 4);
-            v.setWheelBrake(i, s.mass * brake * (i < 2 ? 0.3 : 0.2) * DT);
+            v.setWheelBrake(i, s.mass * (brake * (i < 2 ? 0.3 : 0.2) + (i > 1 && input.hand ? DRIFT.brake / 2 : 0)) * DT);
+            v.setWheelFrictionSlip(i, grip * (i < 2 ? 0.97 : 1.06 * rear));      // mild, safe understeer
         }
 
         // Air drag balances the engine exactly at top speed.
@@ -209,7 +217,7 @@ export class ArenaPhysics {
         // backwards first, then forwards, in turn.
         const p = body.translation();
         if (Math.hypot(p.x - car.anchor.x, p.z - car.anchor.z) > 0.6) { car.anchor = { x: p.x, z: p.z }; car.stuck = 0; }
-        else if (Math.abs(input.throttle) > 0.5) car.stuck += DT;
+        else if (Math.abs(input.throttle) > 0.5 && !input.hand) car.stuck += DT;
         if (car.stuck > STUCK_SECONDS) {
             const k = car.hops++ % 2 ? 4 : -4;
             car.stuck = 0;

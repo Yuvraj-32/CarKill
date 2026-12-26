@@ -6,13 +6,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
-const FILES = ['car', 'pickup', 'van', 'tank', 'rocks', 'mountains', 'trees', 'pines', 'ramp', 'bridge'];
+const FILES = ['car', 'rocks', 'mountains', 'trees', 'pines', 'ramp', 'bridge'];
 const models = new Map();       // model name → [{ material, name, geometry }]
 let loading = null;
+const extra = new Map();        // file → promise, for what is fetched only when somebody needs it
 
-export function loadModels() {
+const load = (files) => {
     const loader = new GLTFLoader();
-    return loading ??= Promise.all(FILES.map(async (file) => {
+    return Promise.all(files.map(async (file) => {
         const { scene } = await loader.loadAsync(`/assets/models/${file}.glb`);
         for (const node of scene.children) {
             const parts = [];
@@ -20,7 +21,17 @@ export function loadModels() {
             models.set(node.name, parts);
         }
     }));
-}
+};
+const loadOnce = (file) => {
+    if (!extra.has(file)) extra.set(file, load([file]).catch(e => { extra.delete(file); throw e; }));
+    return extra.get(file);
+};
+/** Everything each game needs: the scenery, and the car as a stand-in for vehicles still on their way. */
+export const loadModels = () => loading ??= Promise.all([load(FILES.slice(1)), loadOnce('car')]);
+export const loadVehicle = loadOnce;
+export const hasVehicle = (type) => models.has(type + '_body');
+/** The extra models a map needs. Fetched only when that map comes up, to keep the first load small. */
+export const loadMapModels = (theme) => theme === 'city' ? loadOnce('city') : Promise.resolve();
 
 /** Parts of a model: [{ name: Blender material name, geometry }] */
 export const modelParts = (name) => models.get(name);

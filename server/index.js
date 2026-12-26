@@ -19,10 +19,13 @@ const longCache = { maxAge: '30d', immutable: true };
 app.use('/vendor/three', express.static(path.join(ROOT, 'node_modules', 'three'), longCache));
 app.use('/vendor/rapier', express.static(path.join(ROOT, 'node_modules', '@dimforge', 'rapier3d-compat', 'dist'), longCache));
 app.use('/shared', express.static(path.join(ROOT, 'shared')));
-app.use(express.static(path.join(ROOT, 'client')));
 
 const io = new Server(server, { cors: { origin: '*' } });
 const room = new GameRoom();
+
+// What the start screen shows: who is playing, and where.
+app.get('/arena', (_req, res) => res.set('Cache-Control', 'no-store').json({ players: room.players.size, theme: room.map.theme }));
+app.use(express.static(path.join(ROOT, 'client')));
 
 /** Drop an event that arrives sooner than minMs after the last accepted one. */
 function tooSoon(socket, event, minMs) {
@@ -39,7 +42,7 @@ io.on('connection', (socket) => {
     socket.on('playerJoin', (data) => {
         if (tooSoon(socket, 'join', 1000)) return;
         const raw = typeof data?.name === 'string' ? data.name.trim() : '';
-        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', data?.vehicleType);
+        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', data?.vehicleType, data?.map);
         console.log(`[Join] ${p.name} (${p.vehicleType}) — ${room.players.size} online`);
         flush();
         socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(),
@@ -62,11 +65,18 @@ io.on('connection', (socket) => {
         flush();
     });
 
+    socket.on('vote', (map) => {
+        if (tooSoon(socket, 'vote', 150)) return;
+        room.vote(socket.id, map);
+        flush();
+    });
+
     socket.on('disconnect', () => {
         const p = room.removePlayer(socket.id);
         if (!p) return;
         console.log(`[Leave] ${p.name} — ${room.players.size} online`);
         io.emit('playerLeft', { id: socket.id });
+        io.emit('votes', room.countVotes());
         io.emit('leaderboard', room.getLeaderboard());
     });
 });
@@ -88,7 +98,8 @@ setInterval(() => {
 setInterval(() => {
     const ended = room.secondPassed();
     flush();
-    if (ended) setTimeout(() => { room.startNewRound(); flush(); console.log(`[Match] New round: ${room.map.theme} #${room.map.seed}`); }, 10000);
+    const { round } = room;                                         // unless everybody left and a new game began meanwhile
+    if (ended) setTimeout(() => { if (room.round !== round) return; room.startNewRound(); flush(); console.log(`[Match] New round: ${room.map.theme} #${room.map.seed}`); }, 10000);
 }, 1000);
 
 const PORT = process.env.PORT || 3000;

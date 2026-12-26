@@ -40,6 +40,13 @@ function network({ oneWayMs, jitterMs, seconds, seed = 1, drive }) {
 }
 const weave = (id, t, s) => s.setInput(1, Math.sin(t * 1.7 + (id === 'B' ? 1 : 0)) * 0.9);
 
+test('prediction stays accurate while drifting on the handbrake', () => {
+    const drift = (id, t, s) => s.setInput(1, Math.sin(t * 1.7 + (id === 'B' ? 1 : 0)) * 0.9, t % 2.5 < 0.7 ? 1 : 0);
+    const r = network({ oneWayMs: 60, jitterMs: 20, seconds: 12, drive: drift });
+    console.log(`drifting: error median ${r.median.toFixed(3)} m, 95% ${r.p95.toFixed(2)} m, worst picture jump ${r.jump.toFixed(2)} m`);
+    assert.ok(r.median < 0.45, `median ${r.median}`); assert.ok(r.p95 < 2, `p95 ${r.p95}`); assert.ok(r.jump < 1, `jump ${r.jump}`);
+});
+
 for (const [name, oneWayMs, jitterMs] of [['local', 1, 2], ['typical 120 ms ping', 60, 20], ['bad 300 ms ping', 150, 60]]) {
     test(`prediction stays accurate and smooth: ${name}`, () => {
         const r = network({ oneWayMs, jitterMs, seconds: 12, drive: weave });
@@ -97,7 +104,7 @@ const drives = (room, id) => {
     return room.physics.getState(id).p[2] - z0;
 };
 const wait = (room, n) => { for (let i = 0; i < n; i++) room.step(); };
-const moves = (room, id, why) => { const d = drives(room, id); assert.ok(d > 8, `${why}: ${id} moved only ${d.toFixed(2)} m`); };
+const moves = (room, id, why, least = 8) => { const d = drives(room, id); assert.ok(d > least, `${why}: ${id} moved only ${d.toFixed(2)} m`); };
 
 test('after a round change the server still obeys the player straight away', () => {
     const room = new GameRoom(); room.addPlayer('A', 'A', 'car');
@@ -136,5 +143,45 @@ test('cars that join, rejoin, respawn or change vehicle mid-game can drive', () 
         assert.equal(room.players.get('C').health, 0, 'river kills'); wait(room, 200);
         room.players.get('C').coins = 60; room.respawn('C', type); assert.ok(room.players.get('C').health > 0, 'respawned'); wait(room, 30); moves(room, 'C', `respawned as ${type}`);
     }
-    room.startNewRound(); room.layout.pits.length = 0; for (const id of ['B', 'C', 'D']) moves(room, id, 'new round');
+    room.startNewRound(); room.layout.pits.length = 0; for (const id of ['B', 'C', 'D']) moves(room, id, 'new round', 1.5);      // a rock may be in the way
+});
+
+test('map choice: an empty arena switches at once, a busy one counts votes', () => {
+    const room = new GameRoom();
+    room.addPlayer('A', 'A', 'car', 'city'); assert.equal(room.map.theme, 'city');
+    const seed = room.map.seed;
+    room.addPlayer('B', 'B', 'car', 'toxic'); assert.equal(room.map.theme, 'city', 'nobody is thrown out of a running game'); assert.equal(room.map.seed, seed);
+    room.addPlayer('C', 'C', 'car', 'toxic'); room.addPlayer('D', 'D', 'car', 'no such map');
+    assert.deepEqual([room.countVotes().city, room.countVotes().toxic], [1, 2]);
+    room.startNewRound(); assert.equal(room.map.theme, 'toxic', 'most votes win');
+    for (const bad of ['__proto__', null, {}, 7]) room.vote('A', bad);
+    room.vote('nobody', 'city'); assert.equal(room.countVotes().city, 0);
+});
+
+test('map votes: a tie is drawn among the tied maps, no votes means any map', () => {
+    const seen = new Set(), any = new Set();
+    for (let i = 0; i < 60; i++) {
+        const room = new GameRoom(); room.addPlayer('A', 'A', 'car', 'city'); room.addPlayer('B', 'B', 'car', 'storm');
+        seen.add(room._winningMap());
+        room.vote('A', null); room.vote('B', null); assert.equal(room._winningMap(), null);
+        if (i < 25) { room.startNewRound(); any.add(room.map.theme); }
+        room.physics.dispose();
+    }
+    assert.deepEqual([...seen].sort(), ['city', 'storm']); assert.ok(any.size > 1);
+});
+
+test('a new map replaces the finished one when everybody has left', () => {
+    const room = new GameRoom(); room.addPlayer('A', 'A', 'car', 'city'); const { round } = room;
+    room.removePlayer('A'); room.addPlayer('B', 'B', 'car', 'storm');
+    assert.equal(room.map.theme, 'storm'); assert.notEqual(room.round, round, 'the old round timer can tell that it is stale');
+});
+
+test('every vehicle starts with open road ahead', () => {
+    for (const map of ['storm', 'city']) for (const type of ['bus', 'super']) for (let i = 0; i < 8; i++) {
+        const room = new GameRoom(); room.addPlayer('A', 'A', type, map); wait(room, 20);
+        const a = room.physics.getState('A').p; let seq = 1;
+        for (let k = 0; k < 90; k++) { room.queueInputs('A', seq++, [[1, 0, 0]]); room.step(); }
+        const b = room.physics.getState('A').p, d = Math.hypot(b[0] - a[0], b[2] - a[2]);
+        assert.ok(d > 8.5 && room.players.get('A').health > 0, `${type} on ${map}: ${d.toFixed(1)} m in 1.5 s`);
+    }
 });

@@ -12,6 +12,7 @@ const BUTTON_DEFS = [
     { id: 'btn-right',  label: '▶', key: 'ArrowRight' },
     { id: 'btn-up',     label: '▲', key: 'ArrowUp'    },
     { id: 'btn-down',   label: '▼', key: 'ArrowDown'  },
+    { id: 'btn-hand',   label: 'DRIFT', key: 'Space'  },
 ];
 
 // 4 preset layouts – positions are CSS [left, bottom]. Buttons are 70px wide, so
@@ -23,6 +24,7 @@ const PRESETS = {
             'btn-right': ['calc(4vw + 86px)', '10vh'],
             'btn-up':    ['calc(96vw - 156px)', 'calc(8vh + 24px)'],
             'btn-down':  ['calc(96vw - 70px)', '8vh'],
+            'btn-hand':  ['calc(96vw - 70px)', 'calc(8vh + 77px)'],
         }
     },
     thumbs: {
@@ -31,12 +33,14 @@ const PRESETS = {
             'btn-right': ['calc(2vw + 98px)', '20vh'],
             'btn-up':    ['calc(98vw - 168px)', '20vh'],
             'btn-down':  ['calc(98vw - 70px)', '10vh'],
+            'btn-hand':  ['calc(98vw - 70px)', 'calc(10vh + 73px)'],
         }
     },
     lefty: {
         positions: {
             'btn-up':    ['4vw', 'calc(8vh + 24px)'],
             'btn-down':  ['calc(4vw + 86px)', '8vh'],
+            'btn-hand':  ['calc(4vw + 86px)', 'calc(8vh + 77px)'],
             'btn-left':  ['calc(96vw - 156px)', '10vh'],
             'btn-right': ['calc(96vw - 70px)', '10vh'],
         }
@@ -47,6 +51,7 @@ const PRESETS = {
             'btn-right': ['calc(98vw - 70px)', 'calc(2vh + 39px)'],
             'btn-up':    ['calc(98vw - 148px)', 'calc(2vh + 78px)'],
             'btn-down':  ['calc(98vw - 148px)', '2vh'],
+            'btn-hand':  ['calc(98vw - 304px)', 'calc(2vh + 39px)'],
         }
     }
 };

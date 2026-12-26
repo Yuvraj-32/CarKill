@@ -3,8 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
-import { buildLayout, findSpawn, createSeededRng, RIVER, HALF } from '../shared/layout.mjs';
-import { VEHICLES } from '../shared/vehicles.mjs';
+import { buildLayout, findSpawn, createSeededRng, RIVER, HALF, CITY } from '../shared/layout.mjs';
+import { MAP_IDS, validMap } from '../shared/maps.mjs';
+import { VEHICLES, VEHICLE_IDS, ramWeight, vehicleStats } from '../shared/vehicles.mjs';
 
 await RAPIER.init();
 const EMPTY = { boulders: [], trees: [], pits: [], sand: [], mountains: [] };
@@ -102,8 +103,9 @@ test('same inputs give the same result (browser prediction relies on this)', () 
 });
 
 test('bad client input is neutralised', () => {
-    for (const bad of [null, undefined, {}, { throttle: NaN, steer: Infinity }, { throttle: '9', steer: [] }]) assert.deepEqual({ ...cleanInput(bad) }, { throttle: 0, steer: 0 });
-    assert.deepEqual(cleanInput({ throttle: 50, steer: -9 }), { throttle: 1, steer: -1 });
+    for (const bad of [null, undefined, {}, { throttle: NaN, steer: Infinity }, { throttle: '9', steer: [] }]) assert.deepEqual({ ...cleanInput(bad) }, { throttle: 0, steer: 0, hand: 0 });
+    assert.deepEqual(cleanInput({ throttle: 50, steer: -9 }), { throttle: 1, steer: -1, hand: 0 });
+    assert.equal(cleanInput({ throttle: 0, steer: 0, hand: 1 }).hand, 1);
 });
 
 test('layouts: deterministic, spawns are clear', () => {
@@ -127,4 +129,64 @@ test('fuzz: 8 cars, random driving, never NaN, never out of bounds, fast enough'
     const ms = (performance.now() - t) / (secs * 60);
     console.log(`8 cars: ${ms.toFixed(3)} ms per tick = ${(ms * 6).toFixed(1)}% of one CPU core at 60 Hz`);
     assert.ok(ms < 4);
+});
+
+test('city: roads stay free, spawns are clear, same for everybody', () => {
+    assert.deepEqual(buildLayout(7, 'city'), buildLayout(7, 'city'));
+    const onRoad = (x, z, pad) => CITY.avenues.some(a => Math.abs(x - a) < CITY.roadW / 2 + pad) || CITY.streets.some(s => Math.abs(z - s) < CITY.roadW / 2 + pad);
+    for (let seed = 0; seed < 60; seed++) {
+        const l = buildLayout(seed, 'city'), r = createSeededRng(seed);
+        assert.ok(l.trees.length > 15 && l.boulders.length > 5, `seed ${seed} is empty`);
+        for (const o of [...l.boulders, ...l.pits]) assert.ok(!onRoad(o.x, o.z, o.radius), `seed ${seed}: something on the road`);
+        for (const t of l.trees) assert.ok(!onRoad(t.x, t.z, 0.5), `seed ${seed}: lamp on the road`);
+        for (let i = 0; i < 10; i++) {
+            const p = findSpawn(l, [], r);
+            for (const o of [...l.boulders, ...l.pits]) assert.ok(Math.hypot(o.x - p.x, o.z - p.z) > o.radius + 3);
+            for (const t of l.trees) assert.ok(Math.hypot(t.x - p.x, t.z - p.z) > 3);
+        }
+    }
+});
+
+test('maps: only known names are accepted', () => {
+    for (const id of MAP_IDS) assert.equal(validMap(id), id);
+    for (const bad of [null, undefined, '', 'nope', '__proto__', 'constructor', {}, ['city'], 3]) assert.equal(validMap(bad), null);
+});
+
+/** Get up to speed along x, turn hard for a second, then drive on straight. */
+function corner(type, layout, hand) {
+    const s = sim(layout), spec = VEHICLES[type]; s.addCar('a', type, 20, 70); s.placeCar('a', 20, 70, Math.PI / 2);
+    s.setInput('a', { throttle: 1, steer: 0 });
+    for (let i = 0; i < 360 && flat(s.getState('a')) < spec.maxSpeed * 0.65; i++) s.step();
+    const nose = (q) => [2 * (q[0] * q[2] + q[3] * q[1]), 1 - 2 * (q[0] ** 2 + q[1] ** 2)];
+    const slip = () => { const st = s.getState('a'), [x, z] = nose(st.q); return Math.acos(Math.max(-1, Math.min(1, (st.v[0] * x + st.v[2] * z) / (flat(st) || 1)))); };
+    let turned = 0, prev = nose(s.getState('a').q), most = 0, minUp = 1;
+    const track = () => { const n = nose(s.getState('a').q); turned += Math.atan2(prev[0] * n[1] - prev[1] * n[0], prev[0] * n[0] + prev[1] * n[1]); prev = n; most = Math.max(most, slip()); minUp = Math.min(minUp, upY(s.getState('a'))); };
+    s.setInput('a', { throttle: 1, steer: 1, hand }); run(s, 1, track); const during = Math.abs(turned);
+    s.setInput('a', { throttle: 1, steer: 0, hand: 0 }); run(s, 1.8, track);
+    return { turned: during, slide: most, after: slip(), minUp };
+}
+for (const type of Object.keys(VEHICLES)) test(`${type}: the handbrake swings the tail out, and it recovers`, () => {
+    const a = corner(type, EMPTY, 0), b = corner(type, EMPTY, 1);
+    report(type, a, b);
+    assert.ok(b.turned > a.turned * 1.25, `turned ${b.turned} vs ${a.turned}`); assert.ok(b.slide > a.slide + 0.1, `slide ${b.slide} vs ${a.slide}`);
+    assert.ok(b.after < 0.2, `still sliding: ${b.after}`); assert.ok(b.minUp > 0.7, 'must not roll over');
+});
+
+test('wet city streets are a bit more slippery', () => {
+    const dry = corner('car', EMPTY, 0), wet = corner('car', { ...EMPTY, grip: buildLayout(1, 'city').grip }, 0);
+    assert.ok(wet.turned < dry.turned * 0.97 && wet.turned > dry.turned * 0.7, `${wet.turned} vs ${dry.turned}`);
+});
+
+test('vehicles: the supercar is the fastest, the plough hits hardest, nothing beats everything', () => {
+    const best = (f) => VEHICLE_IDS.reduce((a, b) => (f(VEHICLES[b]) > f(VEHICLES[a]) ? b : a));
+    assert.equal(best(v => v.maxSpeed), 'super'); assert.equal(best(v => ramWeight(v, VEHICLES.van)), 'plough'); assert.equal(best(v => v.maxHealth), 'bus');
+    for (const a of VEHICLE_IDS) for (const b of VEHICLE_IDS) if (a !== b && VEHICLES[b].price <= VEHICLES[a].price) {
+        const x = vehicleStats(a), y = vehicleStats(b);
+        assert.ok(Object.keys(x).some(k => x[k] > y[k]), `${a} is no better than the cheaper ${b} at anything`);
+    }
+});
+
+test('the supercar really outruns the car', () => {
+    const at = (type) => { const s = sim(); s.addCar('a', type, 8, 60, Math.PI / 2); s.placeCar('a', 8, 60, Math.PI / 2); s.setInput('a', { throttle: 1, steer: 0 }); let t = 0; while (s.getState('a').p[0] < 270 && t < 1200) { s.step(); t++; } return t / TICK_RATE; };
+    const a = at('super'), b = at('car'); report('262 m:', a, b); assert.ok(a < b * 0.9, `${a} s vs ${b} s`);
 });

@@ -1,0 +1,235 @@
+/* ============================================================================
+   Start screen: a full-page 3D stage (Garage.js) with the choices around it.
+   #stage is the empty space the vehicle fills, so every layout only has to
+   leave room for it.
+   ============================================================================ */
+
+#menu-screen {
+  position: fixed;
+  inset: 0;
+  height: 100dvh;
+  z-index: 200;
+  overflow: hidden;
+  display: grid;
+  grid-template: "brand . name" auto
+                 "info stage map" minmax(0, 1fr)
+                 "cars cars play" auto / 270px minmax(0, 1fr) 270px;
+  gap: 14px 22px;
+  padding: 26px 34px;
+  background: radial-gradient(circle at 50% 60%, #23233a, #08080f 75%);
+}
+#garage { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; transition: opacity 0.7s; }
+#garage.ready { opacity: 1; }
+#menu-shade {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(4, 4, 10, 0.6), transparent 24%), linear-gradient(90deg, rgba(4, 4, 10, 0.72), transparent 34%, transparent 70%, rgba(4, 4, 10, 0.62)),
+              linear-gradient(0deg, rgba(4, 4, 10, 0.82), transparent 32%);
+}
+#menu-screen > :not(#garage):not(#menu-shade) { position: relative; z-index: 1; min-width: 0; }
+
+#menu-brand { grid-area: brand; white-space: nowrap; }
+#menu-title { font-size: 46px; line-height: 1; font-weight: 900; font-style: italic; letter-spacing: -1px; color: #fff; text-shadow: 0 0 34px var(--theme-accent), 0 3px 12px rgba(0, 0, 0, 0.7); }
+#menu-subtitle { margin-top: 7px; font-size: 11px; font-weight: 700; letter-spacing: 3px; color: var(--theme-accent); }
+
+#name-section { grid-area: name; }
+#name-section label, #map-section > label { display: block; margin-bottom: 7px; font-size: 11px; font-weight: 700; letter-spacing: 2px; color: rgba(255, 255, 255, 0.72); }
+#player-name {
+  width: 100%;
+  padding: 11px 14px;
+  font: 600 16px var(--ui-font);
+  color: #fff;
+  background: rgba(8, 8, 16, 0.78);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 8px;
+  outline: none;
+}
+#player-name:focus { border-color: var(--theme-accent); }
+#player-name::placeholder { color: rgba(255, 255, 255, 0.55); }
+
+/* ---- The chosen vehicle ---- */
+#vehicle-info { grid-area: info; align-self: center; }
+#vi-name { font-size: 40px; line-height: 0.98; font-weight: 900; font-style: italic; letter-spacing: -0.5px; text-shadow: 0 2px 14px rgba(0, 0, 0, 0.8); }
+#vi-about { margin: 9px 0 16px; font-size: 14px; line-height: 1.35; color: rgba(255, 255, 255, 0.86); }
+#vi-price { margin-top: 14px; font-size: 12px; color: rgba(255, 255, 255, 0.78); }
+.stat-row { display: flex; align-items: center; gap: 8px; }
+.stat-label { flex: none; width: 52px; font-size: 10px; font-weight: 700; letter-spacing: 0.8px; color: rgba(255, 255, 255, 0.76); }
+.stat-bar { flex: 1; height: 6px; background: rgba(255, 255, 255, 0.16); border-radius: 3px; overflow: hidden; }
+.stat-fill { height: 100%; border-radius: 3px; background: #ffb23e; }
+.stat-acc { background: #ffe14d; }
+.stat-hp { background: #4fe08a; }
+.stat-ram { background: #ff5c5c; }
+#vi-stats .stat-row + .stat-row { margin-top: 9px; }
+
+#stage { grid-area: stage; display: flex; align-items: center; justify-content: space-between; cursor: grab; touch-action: none; }
+#stage:active { cursor: grabbing; }
+.stage-arrow {
+  width: 46px;
+  height: 62px;
+  font: 300 40px/1 var(--ui-font);
+  padding-bottom: 7px;
+  color: #fff;
+  background: rgba(8, 8, 16, 0.5);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  border-radius: 10px;
+  cursor: pointer;
+}
+.stage-arrow:hover { border-color: var(--theme-accent); background: rgba(8, 8, 16, 0.8); }
+
+/* ---- Map ---- */
+#map-section { grid-area: map; align-self: center; }
+#map-grid { display: grid; gap: 7px; }
+.map-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 10px 13px;
+  font-family: var(--ui-font);
+  color: #fff;
+  background: #2c2c38;
+  border: 2px solid transparent;
+  border-radius: 9px;
+  opacity: 0.74;
+  cursor: pointer;
+  transition: opacity 0.2s, border-color 0.2s;
+}
+.map-card[data-map="wasteland"] { background: linear-gradient(100deg, #7a4522, #46361f); }
+.map-card[data-map="toxic"]     { background: linear-gradient(100deg, #40602c, #1c3a10); }
+.map-card[data-map="storm"]     { background: linear-gradient(100deg, #55556e, #2a2a32); }
+.map-card[data-map="city"]      { background: linear-gradient(100deg, #7a1c58, #14305c); }
+.map-card:hover { opacity: 1; }
+.map-card.selected { opacity: 1; border-color: #fff; }
+.mc-icon { font-size: 18px; line-height: 1; }
+.mc-name { font-size: 12px; font-weight: 800; letter-spacing: 0.8px; white-space: nowrap; }
+#arena-note { margin-top: 10px; font-size: 12px; line-height: 1.35; color: rgba(255, 255, 255, 0.86); }
+#arena-note:empty { display: none; }
+
+/* ---- Vehicle strip and PLAY ---- */
+#vehicle-grid { grid-area: cars; position: relative; display: flex; gap: 5px; overflow-x: auto; touch-action: pan-x; scrollbar-width: none; align-self: end; }
+#vehicle-grid::-webkit-scrollbar { display: none; }
+.vehicle-card {
+  flex: 1 0 78px;
+  max-width: 124px;
+  padding: 5px 4px 8px;
+  font-family: var(--ui-font);
+  color: #fff;
+  background: rgba(8, 8, 16, 0.6);
+  border: 2px solid rgba(255, 255, 255, 0.12);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.2s, border-color 0.2s;
+}
+.vehicle-card img, .shop-card img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: contain; pointer-events: none; }
+.vc-name { display: block; font-size: 9px; font-weight: 800; letter-spacing: 0; white-space: nowrap; }
+.vehicle-card:hover { background: rgba(40, 40, 64, 0.8); }
+.vehicle-card.selected { border-color: var(--theme-accent); background: rgba(70, 70, 100, 0.72); }
+
+#play-btn {
+  grid-area: play;
+  align-self: end;
+  height: 78px;
+  font: italic 900 32px var(--ui-font);
+  letter-spacing: 2px;
+  color: #14100a;
+  background: linear-gradient(#ffd35a, #ff9d1e);
+  border: none;
+  border-radius: 12px;
+  cursor: pointer;
+  animation: play-pulse 2.4s ease-in-out infinite;
+}
+#play-btn:hover { filter: brightness(1.1); }
+#play-btn:active { transform: scale(0.98); }
+@keyframes play-pulse {
+  0%, 100% { box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5); }
+  50%      { box-shadow: 0 6px 34px rgba(255, 165, 40, 0.55); }
+}
+.stage-arrow:focus-visible, .map-card:focus-visible, .vehicle-card:focus-visible, #play-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* ---- Big screens ---- */
+@media (min-width: 1600px) and (min-height: 800px) {
+  #menu-screen { grid-template-columns: 370px minmax(0, 1fr) 340px; gap: 20px 30px; padding: 40px 54px; }
+  #menu-title { font-size: 64px; } #menu-subtitle { font-size: 14px; letter-spacing: 4.6px; }
+  #vi-name { font-size: 56px; } #vi-about { font-size: 18px; } #vi-price { font-size: 15px; }
+  #vi-stats .stat-label { width: 68px; font-size: 13px; } #vi-stats .stat-bar { height: 8px; } #vi-stats .stat-row + .stat-row { margin-top: 13px; }
+  #name-section label, #map-section > label { font-size: 13px; } #player-name { padding: 14px 17px; font-size: 19px; }
+  .map-card { padding: 14px 17px; } .mc-name { font-size: 15px; } .mc-icon { font-size: 22px; } #arena-note { font-size: 14px; }
+  .vehicle-card { max-width: 140px; } .vc-name { font-size: 11.5px; }
+  #play-btn { height: 104px; font-size: 42px; }
+}
+
+/* ---- Smaller windows ---- */
+@media (max-width: 1150px) {
+  #menu-screen { grid-template-columns: 220px minmax(0, 1fr) 210px; padding: 20px 22px; gap: 12px 14px; }
+  #vi-name { font-size: 32px; }
+}
+
+/* Phone held upright, or a narrow window */
+@media (max-width: 768px) and (orientation: portrait) {
+  #menu-screen {
+    grid-template: "brand name" auto
+                   "stage stage" minmax(0, 1fr)
+                   "info info" auto
+                   "cars cars" auto
+                   "map map" auto
+                   "play play" auto / minmax(0, 1fr) minmax(0, 1fr);
+    gap: 10px 12px;
+    padding: 14px;
+  }
+  #menu-shade { background: linear-gradient(0deg, rgba(4, 4, 10, 0.88) 30%, transparent 62%, rgba(4, 4, 10, 0.5)); }
+  #menu-title { font-size: 28px; }
+  #menu-subtitle { margin-top: 5px; font-size: 8px; letter-spacing: 1.2px; }
+  #name-section label, #map-section > label { display: none; }
+  #player-name { padding: 9px 11px; }
+  #vi-name { font-size: 28px; }
+  #vi-about { margin: 4px 0 9px; font-size: 13px; }
+  #vi-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 16px; }
+  #vi-stats .stat-row + .stat-row { margin-top: 0; }
+  #vi-price { margin-top: 8px; }
+  .vehicle-card { flex: 0 0 84px; padding: 3px 2px 6px; }
+  .vc-name { font-size: 9px; }
+  #map-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
+  .map-card { flex-direction: column; gap: 4px; padding: 7px 0; }
+  .mc-name { font-size: 9px; letter-spacing: 0; }
+  #arena-note { margin-top: 7px; font-size: 11px; text-align: center; }
+  #play-btn { height: 52px; font-size: 23px; }
+}
+@media (max-width: 768px) and (orientation: portrait) and (max-height: 660px) {
+  #menu-screen { gap: 7px 10px; padding: 10px 12px; }
+  #vi-about, #vi-price { display: none; }
+  #vi-name { font-size: 22px; margin-bottom: 5px; }
+  .vehicle-card { flex-basis: 70px; }
+  .map-card { padding: 5px 0; }
+  .mc-icon { font-size: 14px; }
+  #play-btn { height: 44px; font-size: 20px; }
+}
+
+/* Phone held sideways, or a very low window */
+@media (max-height: 500px) and (orientation: landscape) {
+  #menu-screen { grid-template-columns: 178px minmax(0, 1fr) 164px; gap: 7px 10px; padding: 10px 14px; }
+  #menu-title { font-size: 25px; }
+  #menu-subtitle, #name-section label, #map-section > label, #vi-price { display: none; }
+  #player-name { padding: 6px 10px; font-size: 14px; }
+  #vi-name { font-size: 22px; }
+  #vi-about { margin: 4px 0 8px; font-size: 11px; }
+  #vi-stats .stat-row + .stat-row { margin-top: 5px; }
+  .stage-arrow { width: 38px; height: 48px; font-size: 30px; }
+  #map-grid { gap: 4px; }
+  .map-card { padding: 5px 9px; gap: 7px; border-radius: 7px; }
+  .mc-icon { font-size: 13px; } .mc-name { font-size: 10px; }
+  #arena-note { margin-top: 5px; font-size: 10px; line-height: 1.2; }
+  .vehicle-card { flex: 0 0 76px; padding: 2px 2px 5px; }
+  .vc-name { font-size: 8.5px; letter-spacing: 0; }
+  #play-btn { height: 52px; font-size: 22px; }
+}
+@media (max-height: 335px) and (orientation: landscape) {
+  #menu-screen { grid-template-columns: 146px minmax(0, 1fr) 138px; gap: 5px 8px; padding: 7px 10px; }
+  #vi-about { display: none; }
+  #vi-name { font-size: 19px; margin-bottom: 6px; }
+  #map-grid { gap: 3px; }
+  .map-card { padding: 2px 8px; }
+  .vehicle-card { flex-basis: 62px; }
+  #arena-note { font-size: 9px; }
+  #play-btn { height: 44px; font-size: 19px; }
+}

@@ -29,7 +29,7 @@ function nlerp(a, b, t) {
 
 /** Undo GameRoom.getSnapshot()'s packing. */
 export function unpackCar(a) {
-    return { id: a[0], life: a[1], lastSeq: a[2], health: a[3], coins: a[4], throttle: a[5], steerInput: a[6],
+    return { id: a[0], life: a[1], lastSeq: a[2], health: a[3], coins: a[4], throttle: a[5], steerInput: a[6], hand: a[21],
              state: { p: a.slice(7, 10), q: a.slice(10, 14), v: a.slice(14, 17), w: a.slice(17, 20), steer: a[20] } };
 }
 
@@ -37,7 +37,7 @@ export class ClientSim {
     /** @param previous last round's ClientSim: input numbers must keep counting up, because
      *  the server ignores any number it has already passed. */
     constructor(RAPIER, map, myId, previous = null) {
-        this.layout = buildLayout(map.seed);
+        this.layout = buildLayout(map.seed, map.theme);
         this.physics = new ArenaPhysics(RAPIER, this.layout);
         this.myId = myId;
         this.views = new Map();         // id → { life, alive, prev, cur, offP, offQ }
@@ -59,7 +59,7 @@ export class ClientSim {
     remove(id) { this.physics.removeCar(id); this.views.delete(id); }
     kill(id) { const v = this.views.get(id); if (v) { v.alive = false; this.physics.setEnabled(id, false); } }
 
-    setInput(throttle, steer) { this.input = cleanInput({ throttle, steer }); }
+    setInput(throttle, steer, hand = 0) { this.input = cleanInput({ throttle, steer, hand }); }
 
     /** Advance by real time. Returns crashes that happened, for sparks and sound. */
     advance(seconds) {
@@ -70,7 +70,7 @@ export class ClientSim {
             const me = this.views.get(this.myId);
             if (me?.alive) {
                 this.physics.setInput(this.myId, this.input);
-                this._unsent.push([Math.round(this.input.throttle * 100) / 100, Math.round(this.input.steer * 100) / 100]);
+                this._unsent.push([Math.round(this.input.throttle * 100) / 100, Math.round(this.input.steer * 100) / 100, this.input.hand]);
                 this._seq++;
             }
             impacts.push(...this.physics.step().impacts);
@@ -100,7 +100,7 @@ export class ClientSim {
             if (c.id === this.myId) this._correctOwn(view, c);
             else {
                 this._move(view, c.id, c.state);
-                this.physics.setInput(c.id, { throttle: c.throttle, steer: c.steerInput });
+                this.physics.setInput(c.id, { throttle: c.throttle, steer: c.steerInput, hand: c.hand });
             }
         }
     }

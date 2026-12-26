@@ -6,13 +6,13 @@
 // ============================================================
 import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
-import { buildLayout, findSpawn, RIVER, HALF } from '../shared/layout.mjs';
-import { VEHICLES, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
+import { buildLayout, findSpawn, openHeading, RIVER, HALF } from '../shared/layout.mjs';
+import { MAP_IDS, validMap } from '../shared/maps.mjs';
+import { VEHICLES, vehicleSpec, validVehicle, ramWeight } from '../shared/vehicles.mjs';
 
 await RAPIER.init();
 
 const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#e67e22', '#1abc9c', '#fd79a8', '#00cec9', '#6c5ce7'];
-const THEMES = ['wasteland', 'toxic', 'storm'];
 const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000, r4 = (v) => Math.round(v * 1e4) / 1e4;
@@ -37,6 +37,7 @@ export class GameRoom {
         this._coinCounter = 0;
         this._outbox = [];
         this.tick = 0;
+        this.round = 0;                 // goes up with every new map
         this._newMap();
     }
 
@@ -47,9 +48,10 @@ export class GameRoom {
 
     // ---- Map / rounds ------------------------------------------------------
 
-    _newMap() {
-        this.map = { seed: Math.floor(Math.random() * 1000000), theme: pickOne(THEMES) };
-        this.layout = buildLayout(this.map.seed);
+    _newMap(theme = null) {
+        this.round++;
+        this.map = { seed: Math.floor(Math.random() * 1000000), theme: theme ?? pickOne(MAP_IDS) };
+        this.layout = buildLayout(this.map.seed, this.map.theme);
         this.physics?.dispose();
         this.physics = new ArenaPhysics(RAPIER, this.layout);
         this.matchTimeLeft = RULES.matchSeconds;
@@ -58,8 +60,28 @@ export class GameRoom {
         this._hitCooldowns = new Map();
     }
 
+    /** Change which map a player wants next (null = any). */
+    vote(id, map) {
+        const p = this.players.get(id);
+        if (!p) return;
+        p.vote = validMap(map);
+        this._say('votes', this.countVotes());
+    }
+
+    countVotes() {
+        const n = Object.fromEntries(MAP_IDS.map(id => [id, 0]));
+        for (const p of this.players.values()) if (p.vote) n[p.vote]++;
+        return n;
+    }
+
+    /** The map with the most votes; a tie is drawn by lot. Nobody voted → null (any map). */
+    _winningMap() {
+        const votes = this.countVotes(), most = Math.max(...Object.values(votes));
+        return most ? pickOne(MAP_IDS.filter(id => votes[id] === most)) : null;
+    }
+
     startNewRound() {
-        this._newMap();
+        this._newMap(this._winningMap());
         for (const p of this.players.values()) {
             p.kills = p.deaths = p.coins = 0;
             this._spawn(p);
@@ -82,19 +104,22 @@ export class GameRoom {
         this.matchState = 'celebrating';
         let winner = null;
         for (const p of this.players.values()) if (!winner || p.kills > winner.kills) winner = p;
-        this._say('matchEnd', { winnerId: winner?.id ?? null, winnerName: winner?.name ?? 'No one', kills: winner?.kills ?? 0 });
+        this._say('matchEnd', { winnerId: winner?.id ?? null, winnerName: winner?.name ?? 'No one', kills: winner?.kills ?? 0, votes: this.countVotes() });
         return true;
     }
 
     // ---- Players -----------------------------------------------------------
 
-    addPlayer(id, name, vehicleType) {
+    /** `map`: the arena they picked. An empty room switches to it at once; otherwise it is a vote. */
+    addPlayer(id, name, vehicleType, map = null) {
         this.removePlayer(id);
+        const vote = validMap(map);
+        if (!this.players.size && (vote || this.matchState !== 'playing')) this._newMap(vote);
         const type = validVehicle(vehicleType);
         const p = {
             id, name, vehicleType: type, color: pickOne(COLORS),
             health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
-            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0
+            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote
         };
         this.players.set(id, p);
         this._spawn(p);
@@ -114,13 +139,13 @@ export class GameRoom {
         const others = [];
         for (const o of this.players.values()) if (o !== p && o.health > 0) { const s = this.physics.getState(o.id); if (s) others.push({ x: s.p[0], z: s.p[2] }); }
         const { x, z } = findSpawn(this.layout, others);
-        const yaw = Math.atan2(HALF - x, HALF - z);         // face the middle of the arena
+        const yaw = openHeading(this.layout, x, z);
         this.physics.addCar(p.id, p.vehicleType, x, z, yaw);
         p.maxHealth = p.health = vehicleSpec(p.vehicleType).maxHealth;
         p.invulnerableUntil = Date.now() + RULES.spawnProtectionMs;
         p.life++;                                           // lets browsers ignore states from before the teleport
         p.queue.length = 0;
-        p.throttle = p.steer = 0;
+        p.throttle = p.steer = p.hand = 0;
     }
 
     /** Respawn after death, optionally buying another vehicle. */
@@ -138,14 +163,14 @@ export class GameRoom {
         return true;
     }
 
-    /** firstSeq: number of the first input; inputs: [[throttle, steer], …], one per 1/60 s. */
+    /** firstSeq: number of the first input; inputs: [[throttle, steer, handbrake], …], one per 1/60 s. */
     queueInputs(id, firstSeq, inputs) {
         const p = this.players.get(id);
         if (!p || !Number.isSafeInteger(firstSeq) || !Array.isArray(inputs) || inputs.length > 60) return;
         const newest = p.queue.length ? p.queue[p.queue.length - 1].seq : p.lastSeq;
         inputs.forEach((raw, i) => {
             const seq = firstSeq + i;
-            if (seq > newest && Array.isArray(raw)) p.queue.push({ seq, input: cleanInput({ throttle: raw[0], steer: raw[1] }) });
+            if (seq > newest && Array.isArray(raw)) p.queue.push({ seq, input: cleanInput({ throttle: raw[0], steer: raw[1], hand: raw[2] }) });
         });
         if (p.queue.length > RULES.maxQueuedInputs) p.queue.splice(0, p.queue.length - RULES.keepQueuedInputs);
     }
@@ -159,7 +184,7 @@ export class GameRoom {
             if (next) { p.lastSeq = next.seq; p.idleTicks = 0; }
             else if (++p.idleTicks < RULES.coastAfterTicks) continue;       // late packet: keep the last input
             const input = next ? next.input : cleanInput(null);
-            p.throttle = input.throttle; p.steer = input.steer;
+            p.throttle = input.throttle; p.steer = input.steer; p.hand = input.hand;
             this.physics.setInput(p.id, input);
         }
         const { impacts, hazards } = this.physics.step();
@@ -180,7 +205,7 @@ export class GameRoom {
 
         // The one driving into the other is the attacker; heavier rams hurt more.
         const [attacker, victim] = speedA >= speedB ? [p1, p2] : [p2, p1];
-        const weight = clamp(Math.sqrt(vehicleSpec(attacker.vehicleType).mass / vehicleSpec(victim.vehicleType).mass), 0.75, 1.5);
+        const weight = ramWeight(vehicleSpec(attacker.vehicleType), vehicleSpec(victim.vehicleType));
         const force = Math.min(closing * 1.2, 50) * weight;
         const damage = Math.max(force * 0.4, 10);
         victim.health = Math.max(0, victim.health - damage);
@@ -250,13 +275,13 @@ export class GameRoom {
     }
     describePlayers() { return [...this.players.values()].map(p => this.describe(p)); }
 
-    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle] */
+    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle, handbrake] */
     getSnapshot() {
         const out = [];
         for (const p of this.players.values()) {
             const s = this.physics.getState(p.id);
             out.push([p.id, p.life, p.lastSeq, Math.round(p.health), p.coins, r2(p.throttle), r2(p.steer),
-                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer)]);
+                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer), p.hand]);
         }
         return out;
     }

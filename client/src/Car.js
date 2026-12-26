@@ -4,7 +4,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import { getContactShadowMaterial } from './Graphics.js';
-import { vehicleGeometry, vehicleMaterial } from './Models.js';
+import { hasVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
 import { vehicleSpec, wheelLayout } from '../../shared/vehicles.mjs';
 
 // Where things sit on each model (metres): exhaust tips, headlight beam, name tag
@@ -12,10 +12,29 @@ const LOOK = {
     car:    { exhaust: [0.50, 0.37, -2.28], beam: [0.98, 2.2], tagY: 2.6 },
     pickup: { exhaust: [0.93, 1.98, -0.68], beam: [1.06, 2.4], tagY: 3.0 },
     van:    { exhaust: [0.68, 0.38, -2.68], beam: [1.10, 2.6], tagY: 3.5 },
-    tank:   { exhaust: [0.98, 1.44, -2.70], beam: [1.17, 2.3], tagY: 3.4 }
+    tank:   { exhaust: [0.98, 1.44, -2.70], beam: [1.17, 2.3], tagY: 3.4 },
+    super:  { exhaust: [0.13, 0.62, -2.52], beam: [0.46, 2.6], tagY: 2.4 },
+    hotrod: { exhaust: [0.88, 0.41, -0.82], beam: [0.98, 1.9], tagY: 2.6 },
+    buggy:  { exhaust: [0.16, 1.02, -2.16], beam: [0.98, 1.5], tagY: 3.1 },
+    monster:{ exhaust: [0.67, 2.64, -0.94], beam: [1.48, 2.3], tagY: 3.7 },
+    fire:   { exhaust: [0.74, 0.38, -3.22], beam: [1.08, 3.1], tagY: 3.2 },
+    bus:    { exhaust: [0.76, 0.38, -3.66], beam: [1.12, 3.6], tagY: 3.9 },
+    plough: { exhaust: [1.02, 2.64, 0.70],  beam: [1.70, 2.8], tagY: 3.7 }
 };
 const shadowOnly = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false });    // invisible, but casts a shadow
 const shadowPlane = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+
+// At night every car throws a painted patch of light on the road ahead.
+const beamPlane = new THREE.PlaneGeometry(9, 17).rotateX(-Math.PI / 2).translate(0, 0, 8.5);
+const beamMaterial = new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6,
+    vertexShader: 'varying vec2 vP; void main() { vP = vec2(position.x, position.z); gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
+    fragmentShader: `varying vec2 vP; void main() { float z = vP.y / 17., a = 0.; for (float s = -1.; s < 2.; s += 2.) { float d = (vP.x - s * (.55 + z * .7)) / (.45 + z * 2.6); a += exp(-d * d * 2.2); }
+        gl_FragColor = vec4(vec3(1., .84, .60) * a * smoothstep(0., .07, z) * pow(1. - z, 1.5) * .55, 1.);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+    }`
+});
 
 // Color palette matching server
 const COLOR_PALETTE = [
@@ -41,11 +60,15 @@ export function getColor(index) {
 export class Car {
     /** Beyond this many metres the lighter model is drawn (set by the quality level). */
     static detailDistance = 24;
+    /** Set by the map: lights matter. */
+    static night = false;
 
     /** @param {boolean} isLocal - true for the player's own car */
     constructor(scene, type, colorIndex, isLocal) {
         this.scene = scene;
         this.type = LOOK[type] ? type : 'car';
+        /** Which model is drawn: the car stands in until the right one has loaded. */
+        this.model = hasVehicle(this.type) ? this.type : 'car';
         this.isLocal = isLocal;
         this.id = null;
         const spec = this.spec = vehicleSpec(this.type);
@@ -67,6 +90,12 @@ export class Car {
         this.contactShadow.position.y = 0.05;
         this.contactShadow.renderOrder = 1;
         this.group.add(this.contactShadow);
+        if (Car.night) {
+            this.beam = new THREE.Mesh(beamPlane, beamMaterial);
+            this.beam.position.set(0, 0.06, spec.bodyL / 2);
+            this.beam.renderOrder = 3;
+            this.group.add(this.beam);
+        }
         scene.add(this.group);
     }
 
@@ -84,12 +113,12 @@ export class Car {
 
     _build(material) {
         const { spec, type } = this, look = LOOK[type];
-        this.chassis.add(this._model(type + '_body', material));
+        this.chassis.add(this._model(this.model + '_body', material));
 
         this.wheelPivots = [];      // FL, FR, RL, RR — same order as the physics
         this.wheels = [];
         wheelLayout(spec).forEach(({ x, z }) => {
-            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(type + '_wheel', material);
+            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(this.model + '_wheel', material);
             pivot.position.set(x, spec.wheelR, z);
             if (x < 0) model.rotation.y = Math.PI;      // hub caps face outwards
             wheel.add(model); pivot.add(wheel); this.group.add(pivot);
@@ -106,7 +135,7 @@ export class Car {
         // One real headlight beam, on the player's own car only: live lights on every
         // car would slow each pixel and rebuild all shaders whenever somebody joins.
         if (this.isLocal) {
-            const spot = new THREE.SpotLight(0xffeecc, 3.5, 50, Math.PI / 4.5, 0.6, 1);
+            const spot = new THREE.SpotLight(0xffeecc, Car.night ? 13 : 3.5, 50, Math.PI / 4.5, 0.6, 1);
             spot.position.set(0, look.beam[0], look.beam[1]);
             spot.target.position.set(0, 0.5, look.beam[1] + 20);
             this.chassis.add(spot, spot.target);
@@ -169,6 +198,7 @@ export class Car {
             this.wheels[i].rotation.x = this._spin;
         });
         this.contactShadow.visible = grounded >= 2;
+        if (this.beam) this.beam.visible = grounded >= 2;
         this._emitDust(grounded, dt);
     }
 

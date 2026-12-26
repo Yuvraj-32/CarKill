@@ -2,6 +2,17 @@
 // HUD.js — HTML overlay HUD (manipulates DOM elements from index.html)
 // ============================================================================
 
+import { MAPS, MAP_IDS, validMap } from '../../shared/maps.mjs';
+import { VEHICLES, VEHICLE_IDS, vehicleStats } from '../../shared/vehicles.mjs';
+
+const MAP_KEY = 'vehikill.map', CAR_KEY = 'vehikill.car', NAME_KEY = 'vehikill.name';
+const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
+const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
+/** Cheapest first */
+const GARAGE = [...VEHICLE_IDS].sort((a, b) => VEHICLES[a].price - VEHICLES[b].price);
+const thumb = (id) => `<img src="/assets/thumbs/${id}.webp" alt="" width="160" height="100" draggable="false">`;
+const bar = (label, part, kind) => `<div class="stat-row"><span class="stat-label">${label}</span><div class="stat-bar"><div class="stat-fill stat-${kind}" style="width:${Math.round(part * 100)}%"></div></div></div>`;
+
 export class HUD {
     constructor() {
         // Cache DOM elements
@@ -17,16 +28,19 @@ export class HUD {
             deathKiller:     document.getElementById('death-killer'),
             menu:            document.getElementById('menu-screen'),
             nameInput:       document.getElementById('player-name'),
-            vehicleCards:    document.querySelectorAll('.vehicle-card'),
             playBtn:         document.getElementById('play-btn'),
             coinCounter:     document.getElementById('coin-counter'),
             shopCoinCount:   document.getElementById('shop-coin-count'),
-            shopCards:       document.querySelectorAll('.shop-card'),
+            shopGrid:        document.getElementById('shop-grid'),
             respawnBtn:      document.getElementById('respawn-btn'),
             matchTimer:      document.getElementById('match-timer'),
             winnerBanner:    document.getElementById('winner-banner'),
             winnerName:      document.getElementById('winner-name'),
             winnerKills:     document.getElementById('winner-kills'),
+            mapVote:         document.getElementById('map-vote'),
+            vehicleGrid:     document.getElementById('vehicle-grid'),
+            mapGrid:         document.getElementById('map-grid'),
+            arenaNote:       document.getElementById('arena-note'),
             themeLabel:      document.getElementById('theme-label'),
             connectionStatus: document.getElementById('connection-status'),
             csText:          document.getElementById('cs-text')
@@ -36,6 +50,7 @@ export class HUD {
         this.killMessages = [];
         this.selectedShopVehicle = 'car';
         this.onRespawnCallback = null;
+        this.onShopPick = null;         // a chance to fetch that model early
         this._lastCoins = 0;
         this._csTimer = null;
         this._setupShop();
@@ -51,20 +66,10 @@ export class HUD {
 
     setUITheme(theme) {
         const root = document.documentElement;
-        if (theme === 'wasteland') {
-            root.style.setProperty('--theme-bg', 'rgba(92, 74, 42, 0.6)');
-            root.style.setProperty('--theme-accent', '#e6aa55');
-            root.style.setProperty('--theme-border', 'rgba(230, 170, 85, 0.4)');
-        } else if (theme === 'toxic') {
-            root.style.setProperty('--theme-bg', 'rgba(42, 61, 30, 0.6)');
-            root.style.setProperty('--theme-accent', '#6b9e38');
-            root.style.setProperty('--theme-border', 'rgba(107, 158, 56, 0.4)');
-        } else {
-            // Storm or default
-            root.style.setProperty('--theme-bg', 'rgba(42, 42, 42, 0.6)');
-            root.style.setProperty('--theme-accent', '#7777cc');
-            root.style.setProperty('--theme-border', 'rgba(119, 119, 204, 0.4)');
-        }
+        const { accent, panel } = MAPS[theme] || MAPS.storm;
+        root.style.setProperty('--theme-bg', `rgba(${panel}, 0.6)`);
+        root.style.setProperty('--theme-accent', accent);
+        root.style.setProperty('--theme-border', accent + '66');
     }
 
     // ---- Health ----
@@ -89,7 +94,7 @@ export class HUD {
 
     setVehicleLabel(type) {
         if (this.els.healthLabel) {
-            this.els.healthLabel.textContent = type.toUpperCase();
+            this.els.healthLabel.textContent = VEHICLES[type].name;
         }
     }
 
@@ -115,20 +120,29 @@ export class HUD {
 
     showThemeLabel(theme) {
         if (!this.els.themeLabel) return;
-        const icons = { wasteland: '🏜️', toxic: '☣️', storm: '🌪️' };
-        const names = { wasteland: 'WASTELAND', toxic: 'TOXIC ZONE', storm: 'ASH STORM' };
-        this.els.themeLabel.textContent = `${icons[theme] || ''} ${names[theme] || theme.toUpperCase()}`;
+        this.els.themeLabel.textContent = `${MAPS[theme].icon} ${MAPS[theme].name}`;
         this.els.themeLabel.style.opacity = '1';
         setTimeout(() => { if (this.els.themeLabel) this.els.themeLabel.style.opacity = '0'; }, 4000);
     }
 
     // ---- Winner Banner ----
 
-    showWinnerBanner(name, kills) {
+    /** @param onVote called with a map id when the player picks one for the next round */
+    showWinnerBanner(name, kills, votes, myVote, onVote) {
         if (!this.els.winnerBanner) return;
         this.els.winnerName.textContent = name;
         this.els.winnerKills.textContent = `${kills} KILLS`;
+        this.els.mapVote.innerHTML = MAP_IDS.map(id => `<button class="vote-btn" data-map="${id}">${MAPS[id].icon} ${MAPS[id].name}<b></b></button>`).join('');
+        const buttons = this.els.mapVote.querySelectorAll('.vote-btn');
+        const mark = (map) => buttons.forEach(b => b.classList.toggle('selected', b.dataset.map === map));
+        buttons.forEach(b => { b.onclick = () => { mark(b.dataset.map); this._saveMap(b.dataset.map); onVote(b.dataset.map); }; });
+        mark(myVote);
+        this.updateVotes(votes);
         this.els.winnerBanner.classList.add('visible');
+    }
+
+    updateVotes(votes) {
+        this.els.mapVote.querySelectorAll('.vote-btn').forEach(b => { b.lastElementChild.textContent = votes?.[b.dataset.map] || ''; });
     }
 
     hideWinnerBanner() {
@@ -242,6 +256,9 @@ export class HUD {
     // ---- Death Overlay + Shop ----
 
     _setupShop() {
+        this.els.shopGrid.innerHTML = GARAGE.map(id => { const v = VEHICLES[id], s = vehicleStats(id);
+            return `<div class="shop-card" data-type="${id}" data-cost="${v.price}">${thumb(id)}<div class="shop-name">${v.name}</div>${bar('SPD', s.speed, 'spd')}${bar('HP', s.health, 'hp')}<div class="shop-price${v.price ? '' : ' free'}">${v.price ? '🪙 ' + v.price : 'FREE'}</div></div>`; }).join('');
+        this.els.shopCards = this.els.shopGrid.querySelectorAll('.shop-card');
         // Shop card selection
         this.els.shopCards.forEach(card => {
             card.addEventListener('click', () => {
@@ -249,6 +266,7 @@ export class HUD {
                 this.els.shopCards.forEach(c => c.classList.remove('selected'));
                 card.classList.add('selected');
                 this.selectedShopVehicle = card.dataset.type;
+                this.onShopPick?.(card.dataset.type);
             });
         });
 
@@ -302,7 +320,7 @@ export class HUD {
     // ---- Menu ----
 
     showMenu() {
-        this.els.menu.style.display = 'flex';
+        this.els.menu.style.display = '';
     }
 
     hideMenu() {
@@ -313,35 +331,63 @@ export class HUD {
         return this.els.nameInput.value.trim() || 'Player' + Math.floor(Math.random() * 900 + 100);
     }
 
-    getSelectedVehicle() {
-        const selected = document.querySelector('.vehicle-card.selected');
-        return selected ? selected.dataset.type : 'car';
+    /** Thumbnails along the bottom, facts about the chosen one, arrows. */
+    buildVehiclePicker() {
+        const grid = this.els.vehicleGrid;
+        grid.innerHTML = GARAGE.map(id => `<button type="button" class="vehicle-card" role="option" data-type="${id}" aria-label="${VEHICLES[id].name}">${thumb(id)}<span class="vc-name">${VEHICLES[id].name}</span></button>`).join('');
+        const cards = grid.querySelectorAll('.vehicle-card'), $ = (id) => document.getElementById(id);
+        const choose = (id) => {
+            const v = VEHICLES[id], s = vehicleStats(id); this.selectedVehicle = id;
+            cards.forEach(c => { const on = c.dataset.type === id; c.classList.toggle('selected', on); c.setAttribute('aria-selected', on);
+                if (on) grid.scrollTo({ left: c.offsetLeft - (grid.clientWidth - c.offsetWidth) / 2, behavior: 'smooth' }); });
+            $('vi-name').textContent = v.name; $('vi-about').textContent = v.about;
+            $('vi-stats').innerHTML = bar('SPEED', s.speed, 'spd') + bar('LAUNCH', s.launch, 'acc') + bar('HEALTH', s.health, 'hp') + bar('RAM', s.ram, 'ram');
+            $('vi-price').textContent = v.price ? `Free to start · 🪙 ${v.price} after a wreck` : 'Always free';
+            this.onVehicle?.(id);
+        };
+        const pick = (id) => { choose(id); remember(CAR_KEY, id); };
+        const step = (d) => pick(GARAGE[(GARAGE.indexOf(this.selectedVehicle) + d + GARAGE.length) % GARAGE.length]);
+        cards.forEach(c => c.addEventListener('click', () => pick(c.dataset.type)));
+        $('prev-vehicle').addEventListener('click', () => step(-1)); $('next-vehicle').addEventListener('click', () => step(1));
+        document.addEventListener('keydown', (e) => {
+            if (this.els.menu.style.display === 'none' || e.target === this.els.nameInput) return;
+            if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
+        });
+        const saved = recall(CAR_KEY);
+        choose(Object.hasOwn(VEHICLES, saved) ? saved : 'super');
+        this.els.nameInput.value = recall(NAME_KEY) || '';
+    }
+
+    /** Map cards on the start screen. The last choice is remembered. */
+    buildMapPicker() {
+        const cards = [['', '🎲', 'ANY'], ...MAP_IDS.map(id => [id, MAPS[id].icon, MAPS[id].name])];
+        this.els.mapGrid.innerHTML = cards.map(([id, icon, name]) => `<button type="button" class="map-card" data-map="${id}"><span class="mc-icon">${icon}</span><span class="mc-name">${name}</span></button>`).join('');
+        const all = this.els.mapGrid.querySelectorAll('.map-card');
+        const choose = (id) => {
+            this.selectedMap = validMap(id);
+            all.forEach(c => { const on = c.dataset.map === (this.selectedMap || ''); c.classList.toggle('selected', on); c.setAttribute('aria-pressed', on); });
+            if (this.onMap) this.onMap(this.selectedMap); else this.setUITheme(this.selectedMap || 'city');
+        };
+        all.forEach(c => c.addEventListener('click', () => { choose(c.dataset.map); this._saveMap(c.dataset.map); }));
+        choose(recall(MAP_KEY));
+    }
+    _saveMap(id) { remember(MAP_KEY, id); }
+
+    /** Tell people that a game is on: they join it, and their pick is a vote. */
+    showArena({ players, theme }) {
+        if (!players || !MAPS[theme]) return;
+        this.els.arenaNote.textContent = `${players} playing in ${MAPS[theme].name} now — your pick is a vote for the next round`;
     }
 
     setupMenuHandlers(onPlay) {
-        // Vehicle card selection
-        this.els.vehicleCards.forEach(card => {
-            card.addEventListener('click', () => {
-                this.els.vehicleCards.forEach(c => c.classList.remove('selected'));
-                card.classList.add('selected');
-            });
-        });
-
-        // Play button
-        this.els.playBtn.addEventListener('click', () => {
-            onPlay(this.getPlayerName(), this.getSelectedVehicle());
-        });
-
-        // Enter key on name input
-        this.els.nameInput.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') {
-                onPlay(this.getPlayerName(), this.getSelectedVehicle());
-            }
-        });
-
-        // Default selection
-        const firstCard = document.querySelector('.vehicle-card');
-        if (firstCard) firstCard.classList.add('selected');
+        let started = false;
+        const play = () => {
+            if (started) return;
+            started = true; remember(NAME_KEY, this.els.nameInput.value.trim());
+            onPlay(this.getPlayerName(), this.selectedVehicle, this.selectedMap);
+        };
+        this.els.playBtn.addEventListener('click', play);
+        this.els.nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') play(); });
     }
 
     // ---- Utility ----
