@@ -333,7 +333,12 @@ export class PostFX {
         this.quality = this.setting === 'auto' ? (isMobile ? 'low' : 'high') : this.setting;
         this._focus = 0.4;
         this._fpsFrames = 0; this._fpsTime = 0; this._fpsWarmup = 5; this._autoDropped = false;
-        this._buildComposer();
+        // Adaptive resolution: `scale` of the full pixel ratio currently drawn
+        this._fullRatio = renderer.getPixelRatio();
+        this.scale = 1; this._res = { frames: 0, time: 0, wait: 4, before: 0, good: 0, useless: 0 };
+        this._grade = GRADES.wasteland;
+        this.composer = null;           // built the first time High is used
+        if (this.quality === 'high') this._buildComposer();
     }
 
     static loadSetting() {
@@ -363,6 +368,17 @@ export class PostFX {
         this.grade = new ShaderPass(GradeShader);
         this.composer.addPass(this.grade);
         this._updateTiltDirs(w, h);
+        this._applyGrade();
+    }
+
+    /** Compile the scene's shaders in the background, for the target they will be drawn to. */
+    async prepare() {
+        const r = this.renderer;
+        if (this.quality === 'high') this._highReady = true;
+        r.setRenderTarget(this.quality === 'high' ? this.composer.renderTarget1 : null);
+        const compiled = r.compileAsync(this.scene, this.camera);
+        r.setRenderTarget(null);
+        await compiled;
     }
 
     _updateTiltDirs(w, h) {
@@ -373,13 +389,19 @@ export class PostFX {
     }
 
     setSize(w, h) {
+        if (!this.composer) return;
         this.composer.setPixelRatio(this.renderer.getPixelRatio());
         this.composer.setSize(w, h);
         this._updateTiltDirs(w, h);
     }
 
     setTheme(theme) {
-        const g = GRADES[theme] || GRADES.wasteland;
+        this._grade = GRADES[theme] || GRADES.wasteland;
+        if (this.composer) this._applyGrade();
+    }
+
+    _applyGrade() {
+        const g = this._grade;
         const u = this.grade.uniforms;
         u.lift.value.fromArray(g.lift); u.gain.value.fromArray(g.gain);
         u.saturation.value = g.saturation; u.contrast.value = g.contrast;
@@ -387,6 +409,7 @@ export class PostFX {
 
     /** Keep the tilt-shift focus band on a world point (the player's car). */
     setFocusWorld(pos) {
+        if (this.quality !== 'high') return;
         const v = _tmpVec.copy(pos).project(this.camera);
         const y = THREE.MathUtils.clamp(v.y * 0.5 + 0.5, 0.15, 0.85);
         this._focus += (y - this._focus) * 0.15;
@@ -400,12 +423,32 @@ export class PostFX {
         try { localStorage.setItem(GFX_KEY, this.setting); } catch { /* private mode */ }
         this._autoDropped = false; this._fpsWarmup = 3;
         this._setQuality(this.setting === 'auto' ? (this.isMobile ? 'low' : 'high') : this.setting);
-        _toast(`Graphics: ${this.setting.toUpperCase()}${this.setting === 'auto' ? ` (${this.quality})` : ''}`);
+        _toast(`Graphics: ${this.setting.toUpperCase()}${this.setting === 'auto' ? ` (${this.quality})` : this.setting !== this.quality ? ' — getting ready…' : ''}`);
+    }
+
+    /** First switch to High: keep playing on Low while its shaders compile in the background. */
+    async _prepareHigh() {
+        if (!this.composer) this._buildComposer();
+        const r = this.renderer;
+        this.onQualityChange?.('high');             // give the scene its High materials…
+        r.setRenderTarget(this.composer.renderTarget1);
+        const compiled = r.compileAsync(this.scene, this.camera);
+        r.setRenderTarget(null);
+        this.onQualityChange?.('low');              // …only for as long as it takes to list them
+        await compiled.catch(() => {});
+        this._highReady = true;
     }
 
     _setQuality(q) {
+        const request = this._request = (this._request || 0) + 1;
         if (q === this.quality) return;
+        if (q === 'high' && !this._highReady) {
+            this._prepareHigh().then(() => { if (request === this._request) this._setQuality('high'); });
+            return;
+        }
         this.quality = q;
+        this._setScale(1);
+        this._res = { frames: 0, time: 0, wait: 3, before: 0, good: 0, useless: 0 };
         if (this.onQualityChange) this.onQualityChange(q);
     }
 
@@ -420,18 +463,53 @@ export class PostFX {
             if (fps < 28) {
                 this._autoDropped = true;
                 this._setQuality('low');
-                _toast('Graphics: AUTO (low) — press G to change');
+                _toast('Graphics: AUTO (low) — change it with ' + (this.isMobile ? '⚙' : 'G'));
             }
         }
     }
 
+    _setScale(s) {
+        if (s === this.scale) return;
+        this.scale = s;
+        this.renderer.setPixelRatio(this._fullRatio * s);
+        this.setSize(window.innerWidth, window.innerHeight);
+    }
+
+    /**
+     * Adaptive resolution: below ~45 fps draw fewer pixels, with room to spare draw
+     * more again. If fewer pixels did not help (the limit is elsewhere, or the phone
+     * caps the frame rate), go back to the sharper picture and wait longer each time before trying again.
+     */
+    _watchResolution(delta) {
+        const r = this._res;
+        if (delta > 0.25) return;       // tab was hidden or a round was loading
+        if (r.wait > 0) { r.wait -= delta; return; }
+        r.frames++; r.time += delta;
+        if (r.time < 1.5) return;
+        const fps = r.frames / r.time, min = 0.6;
+        r.frames = r.time = 0;
+        if (r.before) {
+            const helped = fps > r.before.fps * 1.06;
+            if (!helped) { this._setScale(r.before.scale); r.before = 0; r.wait = 20 * 3 ** r.useless++; return; }
+            r.before = 0;
+        }
+        if (fps < 45 && this.scale > min) {
+            r.before = { fps, scale: this.scale }; r.good = 0; r.wait = 0.5;
+            this._setScale(Math.max(min, this.scale * 0.8));
+        } else if (fps > 56 && this.scale < 1) {
+            if (++r.good >= 6) { r.good = 0; r.wait = 0.5; this._setScale(Math.min(1, this.scale * 1.12)); }
+        } else r.good = 0;
+    }
+
     render(delta) {
         this._watchFps(delta);
+        this._watchResolution(delta);
         if (this.quality === 'high') this.composer.render(delta);
         else this.renderer.render(this.scene, this.camera);
     }
 
     dispose() {
+        if (!this.composer) return;
         this.composer.renderTarget1.dispose();
         this.composer.renderTarget2.dispose();
         this.bloom.dispose();

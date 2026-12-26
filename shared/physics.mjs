@@ -16,6 +16,7 @@ export const GRAVITY = 18;              // stronger than Earth: keeps the small 
 const NEUTRAL = Object.freeze({ throttle: 0, steer: 0 });
 const STEER_RATE = 5.5;                 // rad/s the front wheels can swing
 const FLIP_SECONDS = 1.4;               // upside down this long → set back on its wheels
+const STUCK_SECONDS = 2;                // on the pedal this long without moving → hop free
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
 /** Turn anything a client sends into a safe input. */
@@ -70,8 +71,16 @@ export class ArenaPhysics {
             const hull = new Float32Array([-w, 0, -d, w, 0, -d, -w, 0, d, w, 0, d, -w, r.height, d, w, r.height, d]);
             this.world.createCollider(ColliderDesc.convexHull(hull).setTranslation(r.x, 0, r.z).setRotation(q).setFriction(0.6));
         }
-        for (const b of this.layout.boulders)
-            this.world.createCollider(ColliderDesc.ball(b.radius * 0.95).setTranslation(b.x, b.radius * 0.5, b.z).setFriction(0.4));
+        // Boulders: upright sides and a domed top. (With a ball, a car's nose slides
+        // under the bulge and is pinned to the ground.)
+        for (const b of this.layout.boulders) {
+            const pts = [];
+            for (let i = 0; i < 14; i++) {
+                const c = Math.cos(i / 14 * Math.PI * 2) * b.radius, s = Math.sin(i / 14 * Math.PI * 2) * b.radius, h = b.radius;
+                pts.push(c * 0.97, -1, s * 0.97, c * 0.97, h * 0.8, s * 0.97, c * 0.5, h * 1.4, s * 0.5);
+            }
+            this.world.createCollider(ColliderDesc.convexHull(new Float32Array(pts)).setTranslation(b.x, 0, b.z).setFriction(0.3));
+        }
         for (const t of this.layout.trees)
             this.world.createCollider(ColliderDesc.cylinder(t.height / 2, t.trunkRadius * 1.1).setTranslation(t.x, t.height / 2, t.z).setFriction(0.3));
     }
@@ -115,7 +124,7 @@ export class ArenaPhysics {
             v.setWheelSideFrictionStiffness(i, 1.0);
         });
 
-        const car = { id, type, spec: s, body, collider, vehicle: v, input: NEUTRAL, steer: 0, flipped: 0, enabled: true,
+        const car = { id, type, spec: s, body, collider, vehicle: v, input: NEUTRAL, steer: 0, flipped: 0, stuck: 0, hops: 0, anchor: { x, z }, enabled: true,
                       prevVel: { x: 0, y: 0, z: 0 }, wheelBase: s.bodyL * 0.7, fresh: true };
         this.cars.set(id, car);
         this._byCollider.set(collider.handle, car);
@@ -136,7 +145,7 @@ export class ArenaPhysics {
         if (!car) return;
         car.body.setTranslation({ x, y, z }, true); car.body.setRotation(yawQuat(yaw), true);
         car.body.setLinvel({ x: 0, y: 0, z: 0 }, true); car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        car.steer = 0; car.flipped = 0; car.input = NEUTRAL;
+        car.steer = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
     }
 
     /** Take a wreck out of the simulation (or bring it back). */
@@ -194,6 +203,17 @@ export class ArenaPhysics {
         if (car.flipped > FLIP_SECONDS) {
             const p = body.translation();
             this.placeCar(car.id, p.x, p.z, Math.atan2(fwd.x, fwd.z), Math.max(p.y, 0) + 0.8);
+        }
+
+        // Wedged, or hanging on an edge with the wheels in the air → a small hop:
+        // backwards first, then forwards, in turn.
+        const p = body.translation();
+        if (Math.hypot(p.x - car.anchor.x, p.z - car.anchor.z) > 0.6) { car.anchor = { x: p.x, z: p.z }; car.stuck = 0; }
+        else if (Math.abs(input.throttle) > 0.5) car.stuck += DT;
+        if (car.stuck > STUCK_SECONDS) {
+            const k = car.hops++ % 2 ? 4 : -4;
+            car.stuck = 0;
+            body.setLinvel({ x: fwd.x * k, y: 5, z: fwd.z * k }, true); body.setAngvel({ x: 0, y: 0, z: 0 }, true);
         }
     }
 

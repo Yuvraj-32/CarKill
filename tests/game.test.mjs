@@ -99,6 +99,32 @@ const drives = (room, id) => {
 const wait = (room, n) => { for (let i = 0; i < n; i++) room.step(); };
 const moves = (room, id, why) => { const d = drives(room, id); assert.ok(d > 8, `${why}: ${id} moved only ${d.toFixed(2)} m`); };
 
+test('after a round change the server still obeys the player straight away', () => {
+    const room = new GameRoom(); room.addPlayer('A', 'A', 'car');
+    let sim = null;
+    const startMap = () => { sim = new ClientSim(RAPIER, room.map, 'A', sim); room.describePlayers().forEach(d => sim.place(d)); };
+    const drive = (seconds) => {
+        const from = room.physics.getState('A').p; let far = 0, err = 0;
+        for (let i = 0; i < seconds * 60; i++) {
+            sim.setInput(1, 0); sim.advance(1 / 60 + 1e-9);
+            const out = sim.takeInputs(); if (out) room.queueInputs('A', out.first, out.inputs);
+            room.step();
+            if (i % 3 === 0) sim.applySnapshot(JSON.parse(JSON.stringify(room.getSnapshot())).map(unpackCar));
+            const p = room.physics.getState('A').p; far = Math.max(far, Math.hypot(p[0] - from[0], p[2] - from[2])); err = Math.max(err, sim.lastError);
+        }
+        return { far, err };
+    };
+    startMap(); drive(20);
+    for (let round = 2; round <= 4; round++) {
+        room.startNewRound(); clearLayout(room);
+        room.players.get('A').life--; room._spawn(room.players.get('A'));
+        startMap(); sim.physics.dispose(); sim.physics = new room.physics.constructor(RAPIER, room.layout); sim.views.clear(); room.describePlayers().forEach(d => sim.place(d));
+        const { far, err } = drive(1.5);
+        assert.ok(far > 8, `round ${round}: the server moved the car only ${far.toFixed(1)} m`);
+        assert.ok(err < 0.5, `round ${round}: browser and server disagree by ${err.toFixed(2)} m`);
+    }
+});
+
 test('cars that join, rejoin, respawn or change vehicle mid-game can drive', () => {
     const room = new GameRoom(); clearLayout(room); wait(room, 120);
     room.addPlayer('A', 'A', 'car'); wait(room, 60); moves(room, 'A', 'joined a running world');

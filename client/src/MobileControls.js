@@ -14,46 +14,39 @@ const BUTTON_DEFS = [
     { id: 'btn-down',   label: '▼', key: 'ArrowDown'  },
 ];
 
-// 4 preset layouts – positions are [left%, bottom%] per viewport
+// 4 preset layouts – positions are CSS [left, bottom]. Buttons are 70px wide, so
+// neighbours are spaced in px and never overlap, however narrow the screen is.
 const PRESETS = {
     classic: {
-        label: '⬜ Classic',
-        desc: 'Standard split layout',
         positions: {
-            'btn-left':  [4,  12],
-            'btn-right': [16, 12],
-            'btn-up':    [76, 18],
-            'btn-down':  [82, 8 ],
+            'btn-left':  ['4vw', '10vh'],
+            'btn-right': ['calc(4vw + 86px)', '10vh'],
+            'btn-up':    ['calc(96vw - 156px)', 'calc(8vh + 24px)'],
+            'btn-down':  ['calc(96vw - 70px)', '8vh'],
         }
     },
     thumbs: {
-        label: '👍 Wide',
-        desc: 'Far corners for big thumbs',
         positions: {
-            'btn-left':  [2,  22],
-            'btn-right': [18, 22],
-            'btn-up':    [78, 22],
-            'btn-down':  [85, 10],
+            'btn-left':  ['2vw', '20vh'],
+            'btn-right': ['calc(2vw + 98px)', '20vh'],
+            'btn-up':    ['calc(98vw - 168px)', '20vh'],
+            'btn-down':  ['calc(98vw - 70px)', '10vh'],
         }
     },
     lefty: {
-        label: '🤚 Left-Hand',
-        desc: 'Gas on left, steer on right',
         positions: {
-            'btn-up':    [4,  18],
-            'btn-down':  [10, 8 ],
-            'btn-left':  [76, 12],
-            'btn-right': [88, 12],
+            'btn-up':    ['4vw', 'calc(8vh + 24px)'],
+            'btn-down':  ['calc(4vw + 86px)', '8vh'],
+            'btn-left':  ['calc(96vw - 156px)', '10vh'],
+            'btn-right': ['calc(96vw - 70px)', '10vh'],
         }
     },
     dpad: {
-        label: '🕹️ D-Pad',
-        desc: 'Centered cross layout',
         positions: {
-            'btn-left':  [36, 10],
-            'btn-right': [56, 10],
-            'btn-up':    [46, 22],
-            'btn-down':  [56, 2 ],
+            'btn-left':  ['calc(98vw - 226px)', 'calc(2vh + 39px)'],
+            'btn-right': ['calc(98vw - 70px)', 'calc(2vh + 39px)'],
+            'btn-up':    ['calc(98vw - 148px)', 'calc(2vh + 78px)'],
+            'btn-down':  ['calc(98vw - 148px)', '2vh'],
         }
     }
 };
@@ -108,8 +101,8 @@ export class MobileControls {
         Object.entries(preset.positions).forEach(([id, [l, b]]) => {
             const btn = this._buttons[id];
             if (!btn) return;
-            btn.style.left   = l + 'vw';
-            btn.style.bottom = b + 'vh';
+            btn.style.left   = l;
+            btn.style.bottom = b;
             btn.style.right  = 'auto';
             btn.style.top    = 'auto';
         });
@@ -128,12 +121,11 @@ export class MobileControls {
     }
 
     _loadPositions() {
-        // First apply the active preset as a base
-        this._applyPreset(this.activePreset);
-
-        // Then override with any custom dragged positions
+        // Read dragged positions first: applying a preset clears them
         const raw = localStorage.getItem(STORAGE_KEY);
+        this._applyPreset(this.activePreset);
         if (!raw) return;
+        localStorage.setItem(STORAGE_KEY, raw);
         try {
             const saved = JSON.parse(raw);
             Object.entries(saved).forEach(([id, pos]) => {
@@ -296,8 +288,9 @@ export class MobileControls {
         newLeft   = Math.max(0, Math.min(W - bW, newLeft));
         newBottom = Math.max(0, Math.min(H - bH, newBottom));
 
-        btn.style.left   = newLeft + 'px';
-        btn.style.bottom = newBottom + 'px';
+        // Stay on screen if the phone is rotated later
+        btn.style.left   = `min(${newLeft}px, calc(100vw - ${bW}px))`;
+        btn.style.bottom = `min(${newBottom}px, calc(100vh - ${bH}px))`;
         btn.style.right  = 'auto';
         btn.style.top    = 'auto';
     }
@@ -340,6 +333,7 @@ export class MobileControls {
     }
 
     show() {
+        document.body.classList.add('touch'); // HUD layout that keeps clear of the buttons
         const mc = document.getElementById('mobile-controls');
         if (mc) mc.style.display = 'block';
         const cogBtn = document.getElementById('ctrl-settings-btn');

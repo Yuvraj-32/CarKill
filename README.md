@@ -45,4 +45,5 @@ either host without code changes.
   four vehicles.
 - `tests/` — `npm test` checks physics, game rules and prediction.
 
-Press **G** in game to change graphics quality.
+Press **G** in game (or ⚙ on a phone) to change graphics quality. The drawing
+resolution also lowers itself when a device cannot keep up.

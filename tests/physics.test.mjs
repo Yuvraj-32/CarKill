@@ -66,6 +66,29 @@ test('pit is a hazard; upside-down car recovers', () => {
     run(f, 6); assert.ok(upY(f.getState('a')) > 0.98);
 });
 
+test('a car can always get away again: rammed boulders, and hanging on the river bank', () => {
+    const l = buildLayout(647911), s = sim({ ...EMPTY, boulders: l.boulders }), r = createSeededRng(7), types = Object.keys(VEHICLES);
+    const escapes = () => {
+        const from = s.getState('a').p; let far = 0;
+        for (const [throttle, steer] of [[-1, 0], [-1, 1], [1, -1], [-1, -1], [1, 1]]) {
+            s.setInput('a', { throttle, steer });
+            run(s, 1.3, () => { const p = s.getState('a').p; far = Math.max(far, Math.hypot(p[0] - from[0], p[2] - from[2])); });
+        }
+        return far;
+    };
+    for (let n = 0; n < 60; n++) {
+        const b = l.boulders[n % l.boulders.length], a = r() * 6.28, d = b.radius + 9, x = b.x + Math.sin(a) * d, z = b.z + Math.cos(a) * d;
+        if (Math.min(x, z) < 12 || Math.max(x, z) > 288 || Math.abs(z - HALF) < 20) continue;
+        s.addCar('a', types[n % 4], x, z, Math.atan2(b.x - x, b.z - z) + (r() - 0.5) * 0.7);
+        s.setInput('a', { throttle: 1, steer: 0 }); run(s, 1); s.setInput('a', { throttle: 1, steer: Math.floor(r() * 3) - 1 }); run(s, 1.5);
+        const far = escapes(); assert.ok(far > 2, `crash ${n} (${types[n % 4]}): moved only ${far.toFixed(2)} m`);
+    }
+    for (const type of types) {
+        s.addCar('a', type, 110, RIVER.z1 - 1, 0); run(s, 1);            // further out it slides in and drowns
+        const far = escapes(); assert.ok(far > 2, `${type} on the bank: moved only ${far.toFixed(2)} m`);
+    }
+});
+
 test('heavier vehicle keeps more momentum in a crash', () => {
     const s = sim(); s.addCar('t', 'tank', 60, 60); s.addCar('c', 'car', 60, 90); s.setInput('t', { throttle: 1, steer: 0 });
     let hit = null; for (let i = 0; i < 300 && !hit; i++) hit = s.step().impacts.find(e => e.b); for (let i = 0; i < 6; i++) s.step();

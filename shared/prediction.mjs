@@ -34,13 +34,15 @@ export function unpackCar(a) {
 }
 
 export class ClientSim {
-    constructor(RAPIER, map, myId) {
+    /** @param previous last round's ClientSim: input numbers must keep counting up, because
+     *  the server ignores any number it has already passed. */
+    constructor(RAPIER, map, myId, previous = null) {
         this.layout = buildLayout(map.seed);
         this.physics = new ArenaPhysics(RAPIER, this.layout);
         this.myId = myId;
         this.views = new Map();         // id → { life, alive, prev, cur, offP, offQ }
         this.input = cleanInput(null);
-        this._seq = 0; this._acc = 0;
+        this._seq = previous?._seq ?? 0; this._acc = 0;
         this._history = new Map();      // seq → own state after that input
         this._unsent = [];
         this.lastError = 0;

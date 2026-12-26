@@ -120,6 +120,9 @@ export class Game {
             this.mobileControls = new MobileControls(this.keys);
             this.mobileControls.show();
             this.mobileControls.bindPanelEvents();
+            const btn = document.getElementById('ctrl-gfx-btn'), label = () => { btn.textContent = `🎨 Graphics: ${this.gfx.setting}`; };
+            label();
+            btn.onclick = () => { this.gfx.cycleSetting(); label(); };
         }
     }
 
@@ -149,7 +152,7 @@ export class Game {
                 this._looping = true;
                 this._updateCamera(1);
                 // Compile shaders in the background first so Play doesn't freeze the page.
-                await this.renderer.compileAsync(this.scene, this.camera).catch(() => {});
+                await this.gfx.prepare().catch(() => {});
                 this.clock.getDelta();
                 this._animate();
             }
@@ -189,7 +192,7 @@ export class Game {
         this.sim?.dispose();
         this.world?.destroy();
         Object.keys(this.cars).forEach(id => { this.cars[id].destroy(); delete this.cars[id]; });
-        this.sim = new ClientSim(this.RAPIER, map, this.network.id);
+        this.sim = new ClientSim(this.RAPIER, map, this.network.id, this.sim);
         this.world = new World(this.scene, map.theme, map.seed, this.gfx.quality);
         this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28] }[map.theme] || [0.36, 0.29, 0.21];
         this.gfx.setTheme(map.theme);

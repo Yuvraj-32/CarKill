@@ -61,6 +61,7 @@ export class World {
         this.ramps = RAMPS;
         this._canvasTextures = []; // drawn for this world only
         this._meshes = []; // track all added meshes for cleanup
+        this._ranged = []; // { mesh, range }: small things hidden when far away
         this._contactSpots = []; // [x, z, radius] for baked contact shadows
 
         this._createMaterials();
@@ -150,16 +151,32 @@ export class World {
     }
 
     /** Many copies of a Blender model. items: [{ x, y, z, rotY, sx, sy, sz, tint }] */
-    _instances(model, items, { shadow = true, material = null } = {}) {
-        if (!items.length) return;
+    _instances(model, items, { material = null, ...options } = {}) {
+        for (const part of modelParts(model)) this._scatter(part.geometry, material || this._mats[part.name], items, options);
+    }
+
+    /**
+     * Instanced copies, split into square areas so that areas outside the view (or
+     * outside the shadow map) are skipped. tint: brightness or THREE.Color.
+     * With `range`, an area is hidden when it is further than that from the player.
+     */
+    _scatter(geometry, material, items, { shadow = true, area = 100, range = 0 } = {}) {
         const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0), c = new THREE.Color();
-        for (const part of modelParts(model)) {
-            const mesh = new THREE.InstancedMesh(part.geometry, material || this._mats[part.name], items.length);
-            items.forEach((it, i) => {
+        const areas = new Map();
+        for (const it of items) {
+            const key = Math.floor(it.x / area) + ',' + Math.floor(it.z / area);
+            if (!areas.has(key)) areas.set(key, []);
+            areas.get(key).push(it);
+        }
+        for (const list of areas.values()) {
+            const mesh = new THREE.InstancedMesh(geometry, material, list.length);
+            list.forEach((it, i) => {
                 mesh.setMatrixAt(i, m.compose(p.set(it.x, it.y || 0, it.z), q.setFromAxisAngle(up, it.rotY), s.set(it.sx, it.sy, it.sz)));
-                mesh.setColorAt(i, c.setScalar(it.tint));
+                mesh.setColorAt(i, it.tint.isColor ? it.tint : c.setScalar(it.tint));
             });
+            mesh.computeBoundingSphere();
             mesh.castShadow = shadow; mesh.receiveShadow = true;
+            if (range) this._ranged.push({ mesh, range });
             this._add(mesh);
         }
     }
@@ -479,7 +496,7 @@ export class World {
         bank.receiveShadow = true;
         this._add(bank);
         const nearBridge = (it) => BRIDGES.some(b => Math.abs(it.x - b.x) < b.w / 2 + 0.6);
-        this._instances('rock1', stones.filter(it => !nearBridge(it)), { shadow: false });
+        this._instances('pebble', stones.filter(it => !nearBridge(it)), { shadow: false, range: 150, material: this._mats.Rock });
     }
 
     /** High: refractive water (transmission) that shows the river bed and stones
@@ -518,8 +535,6 @@ export class World {
 
     _createScatter() {
         const rng = this.scatterRng, t = this.theme;
-        const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3();
-        const e = new THREE.Euler(), c = new THREE.Color();
         const blocked = (x, z, pad) =>
             Math.abs(z - HALF) < 16 ||
             this.pits.some(pt => Math.hypot(x - pt.x, z - pt.z) < pt.radius + pad) ||
@@ -538,14 +553,7 @@ export class World {
             const r = 0.08 + Math.pow(rng(), 3) * 0.35;
             pebbleX.push([x, z, r, rng() * Math.PI, rng() * Math.PI, 0.5 + rng() * 0.4, 0.8 + rng() * 0.4]);
         }
-        const pebbles = new THREE.InstancedMesh(pebbleGeo, pebbleMat, pebbleX.length);
-        pebbleX.forEach(([x, z, r, a, b, sy, tint], i) => {
-            q.setFromEuler(e.set(0, a + b, 0));
-            pebbles.setMatrixAt(i, m.compose(p.set(x, 0, z), q, s.set(r, r * sy, r)));
-            pebbles.setColorAt(i, c.setScalar(tint));
-        });
-        pebbles.receiveShadow = true;
-        this._add(pebbles);
+        this._scatter(pebbleGeo, pebbleMat, pebbleX.map(([x, z, r, a, b, sy, tint]) => ({ x, z, rotY: a + b, sx: r, sy: r * sy, sz: r, tint })), { shadow: false, area: 50, range: 80 });
 
         // ---- Tufts (dry grass / toxic grass / dead twigs) ----
         const blades = [];
@@ -566,28 +574,15 @@ export class World {
             if (density(x + 37, z - 11) < 0.48 + rng() * 0.18 || blocked(x, z, 0.5)) continue;
             tuftX.push([x, z, 0.7 + rng() * 0.9, rng() * Math.PI * 2, 0.75 + rng() * 0.45]);
         }
-        const tufts = new THREE.InstancedMesh(tuftGeo, tuftMat, tuftX.length);
         const base = new THREE.Color(t.tuftColor);
-        tuftX.forEach(([x, z, sc, ry, tint], i) => {
-            q.setFromEuler(e.set(0, ry, 0));
-            tufts.setMatrixAt(i, m.compose(p.set(x, 0, z), q, s.set(sc, sc, sc)));
-            tufts.setColorAt(i, c.copy(base).multiplyScalar(tint));
-        });
-        tufts.receiveShadow = true;
-        this._add(tufts);
+        this._scatter(tuftGeo, tuftMat, tuftX.map(([x, z, sc, rotY, tint]) => ({ x, z, rotY, sx: sc, sy: sc, sz: sc, tint: base.clone().multiplyScalar(tint) })), { shadow: false, area: 50, range: 80 });
 
         // ---- River-bed stones (visible through the refractive water on High) ----
         const bedX = [];
         for (let i = 0; i < 160; i++) {
             bedX.push([4 + rng() * (ARENA_SIZE - 8), HALF + (rng() - 0.5) * 22, 0.25 + rng() * 0.6, rng() * Math.PI, 0.6 + rng() * 0.5]);
         }
-        const bedStones = new THREE.InstancedMesh(pebbleGeo, pebbleMat, bedX.length);
-        bedX.forEach(([x, z, r, ry, tint], i) => {
-            q.setFromEuler(e.set(0, ry, 0));
-            bedStones.setMatrixAt(i, m.compose(p.set(x, -1.0, z), q, s.set(r, r * 0.5, r)));
-            bedStones.setColorAt(i, c.setScalar(tint));
-        });
-        this._add(bedStones);
+        this._scatter(pebbleGeo, pebbleMat, bedX.map(([x, z, r, rotY, tint]) => ({ x, y: -1.0, z, rotY, sx: r, sy: r * 0.5, sz: r, tint })), { shadow: false, range: 120 });
     }
 
     // ========================================================================
@@ -824,6 +819,10 @@ export class World {
             const step = 2, t = this._sun.target.position;
             t.set(Math.round(focus.x / step) * step, 0, Math.round(focus.z / step) * step);
             this._sun.position.copy(t).add(this._sunOffset);
+            for (const { mesh, range } of this._ranged) {
+                const b = mesh.boundingSphere;
+                mesh.visible = Math.hypot(b.center.x - focus.x, b.center.z - focus.z) < range + b.radius;
+            }
         }
         const t = (this._time = (this._time || 0) + delta);
         this._lavaMat.uniforms.uTime.value = t;
