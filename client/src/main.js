@@ -20,7 +20,7 @@ window.addEventListener('DOMContentLoaded', () => {
     try { garage = new Garage(document.getElementById('garage'), document.getElementById('stage'), (map) => hud.setUITheme(map)); }
     catch (e) { console.warn('No 3D menu:', e); }
     hud.onVehicle = (type) => garage?.show(type);
-    if (garage) hud.onMap = (map) => garage.setMap(map);
+    if (garage) hud.onMap = (map) => garage?.setMap(map);
     hud.buildMapPicker();
     hud.buildVehiclePicker();
     // Who is playing right now, and where (just a hint: fine if it fails)

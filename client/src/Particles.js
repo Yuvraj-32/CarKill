@@ -7,7 +7,7 @@ const MAX_PARTICLES   = 700;  // absolute hard cap — all types combined
 const MAX_COINS       = 30;   // coins use separate mesh array (need physics/collect)
 
 // ---- Particle types ----
-// from/to: size in metres over life; fall: gravity m/s²; drag: 1/s; glow > 0 = fire/sparks (HDR, feeds bloom)
+// from/to: size in metres over life; fall: gravity m/s²; drag: 1/s; glow > 0 = fire/sparks (brighter than white)
 const KINDS = {
     dust:   { from: 0.35, to: 1.9,  alpha: 0.34, fall: 0.4,  drag: 2.2, glow: 0 },
     fumes:  { from: 0.12, to: 0.75, alpha: 0.30, fall: -0.8, drag: 1.5, glow: 0 },

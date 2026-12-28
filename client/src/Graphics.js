@@ -1,14 +1,13 @@
 // ============================================================================
 // Graphics.js — Look-dev layer: procedural noise textures (colour / normal /
 //               roughness), studio "soft box" environment, height fog, contact
-//               shadows and the miniature post chain (bloom → ACES → tilt-shift
-//               → colour grade) behind a Low / High quality switch.
+//               shadows and the post chain (ACES → edge smoothing → colour
+//               grade; nothing that blurs) behind a Low / High quality switch.
 // ============================================================================
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
@@ -264,34 +263,6 @@ THREE.ShaderChunk.fog_fragment = /* glsl */`
 // Post-processing shaders
 // ============================================================================
 
-// Miniature depth of field: separable blur that grows with screen distance from
-// a horizontal focus band (tilt-shift). Far (top) blurs more than near (bottom).
-const TiltShiftShader = {
-    uniforms: {
-        tDiffuse: { value: null },
-        dir: { value: new THREE.Vector2(1, 0) },
-        focus: { value: 0.4 },
-        band: { value: 0.12 },
-        amount: { value: 5.0 }
-    },
-    vertexShader: /* glsl */`
-        varying vec2 vUv;
-        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }`,
-    fragmentShader: /* glsl */`
-        uniform sampler2D tDiffuse;
-        uniform vec2 dir;
-        uniform float focus, band, amount;
-        varying vec2 vUv;
-        void main() {
-            float d = max( abs( vUv.y - focus ) - band, 0.0 ) * ( vUv.y > focus ? 1.0 : 0.6 );
-            vec2 o = dir * amount * d;
-            vec4 c = texture2D( tDiffuse, vUv ) * 0.2270270270;
-            c += ( texture2D( tDiffuse, vUv + o * 1.3846153846 ) + texture2D( tDiffuse, vUv - o * 1.3846153846 ) ) * 0.3162162162;
-            c += ( texture2D( tDiffuse, vUv + o * 3.2307692308 ) + texture2D( tDiffuse, vUv - o * 3.2307692308 ) ) * 0.0702702703;
-            gl_FragColor = c;
-        }`
-};
-
 // Display-space colour grade: lift/gain tint, saturation, contrast, vignette + dither.
 const GradeShader = {
     uniforms: {
@@ -302,7 +273,9 @@ const GradeShader = {
         contrast: { value: 1.06 },
         vignette: { value: 0.3 }
     },
-    vertexShader: TiltShiftShader.vertexShader,
+    vertexShader: /* glsl */`
+        varying vec2 vUv;
+        void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4( position, 1.0 ); }`,
     fragmentShader: /* glsl */`
         uniform sampler2D tDiffuse;
         uniform vec3 lift, gain;
@@ -325,7 +298,7 @@ const GRADES = {
     wasteland: { lift: [0.025, 0.012, 0.0], gain: [1.06, 1.0, 0.9], saturation: 1.12, contrast: 1.07 },
     toxic:     { lift: [0.0, 0.018, 0.022], gain: [1.0, 1.0, 0.95], saturation: 0.95, contrast: 1.08 },
     storm:     { lift: [0.005, 0.01, 0.025], gain: [0.94, 0.97, 1.05], saturation: 0.86, contrast: 1.12 },
-    city:      { lift: [0.012, 0.004, 0.034], gain: [1.03, 0.98, 1.08], saturation: 1.18, contrast: 1.06, blur: 2.4 }     // less miniature blur: the signs should be readable
+    city:      { lift: [0.012, 0.004, 0.034], gain: [1.03, 0.98, 1.08], saturation: 1.18, contrast: 1.06 }
 };
 
 // ============================================================================
@@ -341,12 +314,12 @@ export class PostFX {
         this.onQualityChange = null;
         this.setting = PostFX.loadSetting();
         this.quality = this.setting === 'auto' ? (isMobile ? 'low' : 'high') : this.setting;
-        this._focus = 0.4;
         this._fpsFrames = 0; this._fpsTime = 0; this._fpsWarmup = 5; this._autoDropped = false;
         // Adaptive resolution: `scale` of the full pixel ratio currently drawn
         this._fullRatio = renderer.getPixelRatio();
         this.scale = 1; this._res = { frames: 0, time: 0, wait: 4, before: 0, good: 0, useless: 0 };
         this._grade = GRADES.wasteland;
+        this.smooth = !isMobile;        // 4× MSAA; given up first when High is too slow
         this.composer = null;           // built the first time High is used
         if (this.quality === 'high') this._buildComposer();
     }
@@ -364,20 +337,13 @@ export class PostFX {
         this.composer.setSize(w, h);
 
         this.composer.addPass(new RenderPass(this.scene, this.camera));
-        // Bloom runs on linear HDR values, before tone mapping: only practicals,
-        // emissives and sun glints exceed the threshold.
-        this.bloom = new UnrealBloomPass(new THREE.Vector2(w, h), 0.3, 0.4, 1.3);
-        this.composer.addPass(this.bloom);
         this.composer.addPass(new OutputPass());            // ACES filmic + sRGB
-        this.fxaa = new ShaderPass(FXAAShader);              // far cheaper than 4× MSAA on iGPUs
+        this.fxaa = new ShaderPass(FXAAShader);              // the cheap way, for computers that can't hold 4× MSAA
         this.composer.addPass(this.fxaa);
-        this.tiltH = new ShaderPass(TiltShiftShader);
-        this.tiltV = new ShaderPass(TiltShiftShader);
-        this.composer.addPass(this.tiltH);
-        this.composer.addPass(this.tiltV);
         this.grade = new ShaderPass(GradeShader);
         this.composer.addPass(this.grade);
-        this._updateTiltDirs(w, h);
+        this._sizeFxaa(w, h);
+        this._setSmooth(this.smooth);
         this._applyGrade();
     }
 
@@ -391,9 +357,19 @@ export class PostFX {
         await compiled;
     }
 
-    _updateTiltDirs(w, h) {
-        this.tiltH.uniforms.dir.value.set(1 / w, 0);
-        this.tiltV.uniforms.dir.value.set(0, 1 / h);
+    /** Edges: four samples for every pixel of the 3D picture (sharp), or FXAA afterwards (cheap). */
+    _setSmooth(on) {
+        this.smooth = on;
+        const c = this.composer;
+        if (!c) return;
+        this.fxaa.enabled = !on;
+        // Without FXAA two passes swap buffers, so the scene is always drawn into the same one: only that needs the samples.
+        c.readBuffer = c.renderTarget2; c.writeBuffer = c.renderTarget1;
+        const samples = on ? 4 : 0;
+        if (c.renderTarget2.samples !== samples) { c.renderTarget2.samples = samples; c.renderTarget2.dispose(); }
+    }
+
+    _sizeFxaa(w, h) {
         const pr = this.renderer.getPixelRatio();
         this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
     }
@@ -402,7 +378,7 @@ export class PostFX {
         if (!this.composer) return;
         this.composer.setPixelRatio(this.renderer.getPixelRatio());
         this.composer.setSize(w, h);
-        this._updateTiltDirs(w, h);
+        this._sizeFxaa(w, h);
     }
 
     setTheme(theme) {
@@ -415,16 +391,6 @@ export class PostFX {
         const u = this.grade.uniforms;
         u.lift.value.fromArray(g.lift); u.gain.value.fromArray(g.gain);
         u.saturation.value = g.saturation; u.contrast.value = g.contrast;
-        this.tiltH.uniforms.amount.value = this.tiltV.uniforms.amount.value = g.blur ?? 5;
-    }
-
-    /** Keep the tilt-shift focus band on a world point (the player's car). */
-    setFocusWorld(pos) {
-        if (this.quality !== 'high') return;
-        const v = _tmpVec.copy(pos).project(this.camera);
-        const y = THREE.MathUtils.clamp(v.y * 0.5 + 0.5, 0.15, 0.85);
-        this._focus += (y - this._focus) * 0.15;
-        this.tiltH.uniforms.focus.value = this.tiltV.uniforms.focus.value = this._focus;
     }
 
     /** G key: auto → high → low → auto. */
@@ -433,6 +399,7 @@ export class PostFX {
         this.setting = order[(order.indexOf(this.setting) + 1) % order.length];
         try { localStorage.setItem(GFX_KEY, this.setting); } catch { /* private mode */ }
         this._autoDropped = false; this._fpsWarmup = 3;
+        this._setSmooth(!this.isMobile);
         this._setQuality(this.setting === 'auto' ? (this.isMobile ? 'low' : 'high') : this.setting);
         _toast(`Graphics: ${this.setting.toUpperCase()}${this.setting === 'auto' ? ` (${this.quality})` : this.setting !== this.quality ? ' — getting ready…' : ''}`);
     }
@@ -466,6 +433,7 @@ export class PostFX {
     // Auto mode: if High can't hold ~30 fps, drop to Low once (never flips back on its own).
     _watchFps(delta) {
         if (this.setting !== 'auto' || this.quality !== 'high' || this._autoDropped) return;
+        if (delta > 0.5) { this._fpsFrames = this._fpsTime = 0; this._fpsWarmup = 2; return; }     // window covered or a round loading: says nothing about speed
         if (this._fpsWarmup > 0) { this._fpsWarmup -= delta; return; }
         this._fpsFrames++; this._fpsTime += delta;
         if (this._fpsTime >= 4) {
@@ -500,11 +468,15 @@ export class PostFX {
         const fps = r.frames / r.time, min = 0.6;
         r.frames = r.time = 0;
         if (r.before) {
+            if (r.before.smooth) { r.before = 0; return; }
             const helped = fps > r.before.fps * 1.06;
             if (!helped) { this._setScale(r.before.scale); r.before = 0; r.wait = 20 * 3 ** r.useless++; return; }
             r.before = 0;
         }
-        if (fps < 45 && this.scale > min) {
+        if (fps < 45 && this.quality === 'high' && this.smooth) {       // cheaper edges first: a sharp picture matters more
+            r.before = { smooth: true }; r.good = 0; r.wait = 0.5;
+            this._setSmooth(false);
+        } else if (fps < 45 && this.scale > min) {
             r.before = { fps, scale: this.scale }; r.good = 0; r.wait = 0.5;
             this._setScale(Math.max(min, this.scale * 0.8));
         } else if (fps > 56 && this.scale < 1) {
@@ -523,11 +495,8 @@ export class PostFX {
         if (!this.composer) return;
         this.composer.renderTarget1.dispose();
         this.composer.renderTarget2.dispose();
-        this.bloom.dispose();
     }
 }
-
-const _tmpVec = new THREE.Vector3();
 
 let _toastTimer = null;
 function _toast(text) {

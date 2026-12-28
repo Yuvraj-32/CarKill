@@ -135,14 +135,14 @@ export class ClientSim {
         }
     }
 
-    /** Smooth pose for drawing: { p, q, v, steer } between the last two ticks. */
+    /** Smooth pose for drawing: { p, q, v, steer, hand } between the last two ticks. */
     pose(id) {
         const v = this.views.get(id);
         if (!v) return null;
         const t = this._acc / DT;
         const p = add(add(v.prev.p, sub(v.cur.p, v.prev.p), t), v.offP);
         const q = mul(v.offQ, nlerp(v.prev.q, v.cur.q, t));
-        return { p, q, v: v.cur.v, steer: v.cur.steer };
+        return { p, q, v: v.cur.v, steer: v.cur.steer, hand: (v.cur.grip?.[0] ?? 0) > 0.5 };
     }
 
     dispose() { this.physics.dispose(); this.views.clear(); this._history.clear(); }

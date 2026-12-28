@@ -9,6 +9,7 @@ import { loadModels, loadMapModels, loadVehicle, hasVehicle } from './Models.js'
 import { Network } from './Network.js';
 import { HUD } from './HUD.js';
 import { ParticleSystem } from './Particles.js';
+import { Marks } from './Marks.js';
 import { MobileControls } from './MobileControls.js';
 import { PostFX, setRendererCaps, createStudioEnvironment } from './Graphics.js';
 import { ClientSim, unpackCar } from '../../shared/prediction.mjs';
@@ -22,7 +23,7 @@ modelsReady.catch(e => console.error('Models failed to load:', e));
 
 const SEND_EVERY = 1 / 30;
 const IS_MOBILE = () => window.innerWidth < 768 || /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-const _v = new THREE.Vector3(), _look = new THREE.Vector3();
+const _v = new THREE.Vector3(), _look = new THREE.Vector3(), _q = new THREE.Quaternion();
 
 const pairOf = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
 
@@ -50,6 +51,7 @@ export class Game {
         this._setupRenderer(container);
         this.particles = new ParticleSystem(this.scene);
         window.particleSystem = this.particles;
+        this.marks = new Marks(this.scene);
 
         this.hud = new HUD();
         this.hud.show();
@@ -231,6 +233,8 @@ export class Game {
         this.scene.environmentIntensity = environment;
         this.audio?.setRain(!!night);
         this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28], city: [0.15, 0.17, 0.23] }[map.theme] || [0.36, 0.29, 0.21];
+        this.marks.clear();
+        this.marks.setTint({ wasteland: 0x1d1109, toxic: 0x11120b, storm: 0x0b0c0f, city: 0x020204 }[map.theme] ?? 0x14100c);
         this.gfx.setTheme(map.theme);
         this.hud.showThemeLabel(map.theme);
         this.hud.setUITheme(map.theme);
@@ -245,6 +249,7 @@ export class Game {
         car.setNameTag(own ? this.playerName : old.name || 'Player');
         car.group.position.copy(old.group.position); car.group.quaternion.copy(old.group.quaternion); car.group.visible = old.group.visible;
         if (this._celebrated === old) this._celebrated = car;
+        car.damage.uHits.value.forEach((h, i) => h.copy(old.damage.uHits.value[i]));
         old.destroy();
     }
 
@@ -281,6 +286,10 @@ export class Game {
     }
 
     _onHit(d) {
+        for (const [id, taken] of [[d.victimId, d.damage], [d.attackerId, d.attackerDamage]]) if (taken) {
+            const car = this.cars[id], t = car?.touched, hard = car && Math.min(1, 0.3 + taken / car.maxHealth * 2.2);
+            if (t && performance.now() - t.when < 700) car.dentAt(t.x, t.z, hard); else car?.dent(d.at[0], d.at[2], hard);     // our own simulation saw exactly where
+        }
         const at = _v.fromArray(d.at), mine = d.victimId === this.network.id || d.attackerId === this.network.id;
         // Normally our own simulation has already shown this crash; if not, show it now.
         if (performance.now() - (this._crashShown.get(pairOf(d.attackerId, d.victimId)) ?? -1e9) > 600) {
@@ -297,7 +306,7 @@ export class Game {
         this.hud.addKill(d.killerName, d.victimName);
         const car = this.cars[d.victimId], at = new THREE.Vector3().fromArray(d.at);
         at.y = Math.max(at.y, 0) + 0.6;
-        if (d.hazard) this.particles.spawnBlast(at, 1.8); else this.particles.spawnExplosion(at);
+        if (d.hazard) this.particles.spawnBlast(at, 1.8); else { this.particles.spawnExplosion(at); if (at.y < 1.2 && Math.abs(at.z - 150) > 14) this.marks.scorch(at.x, at.z, 3.4 + Math.random()); }
         this.audio?.playExplosion();
         this.sim.kill(d.victimId);
         if (!car) return;
@@ -316,6 +325,7 @@ export class Game {
         if (!a?.group.visible || hit.closing < (hit.b ? 3 : 5)) return;
         const v = this.sim.physics.getState(hit.a)?.v ?? [0, 0, 0];
         if (hit.b) {
+            for (const id of [hit.a, hit.b]) { const c = this.cars[id], s = this.sim.pose(id); if (c && s) { const p = _look.set(hit.at.x - s.p[0], 0, hit.at.z - s.p[2]).applyQuaternion(_q.fromArray(s.q).invert()); c.touched = { x: p.x, z: p.z, when: performance.now() }; } }
             const key = pairOf(hit.a, hit.b), now = performance.now();
             if (now - (this._crashShown.get(key) ?? -1e9) < 250) return;
             this._crashShown.set(key, now);
@@ -371,13 +381,13 @@ export class Game {
         // 3. Everything around them
         this._updateCamera(delta);
         this.particles.update(delta);
-        this.world.update(delta, this.player?.group.position);
+        this.marks.update(delta);
+        this.world.update(delta, this.player?.group.position, this._camYaw ?? 0);
         if (me) {
             const alive = !this.isDead && !this.dying;
             this.audio?.updateEngine(alive ? me.speed : 0, me.spec.maxSpeed, alive && me.slip > 5);
             this.hud.updateHealth(me.health, me.maxHealth);
             this.hud.updateSpeed(alive ? me.speed : 0);
-            this.gfx.setFocusWorld(me.group.position);
         }
         this._kick *= Math.exp(-6 * delta);
         this.shake = this.shake < 0.01 ? 0 : this.shake * Math.pow(0.9, delta * 60);

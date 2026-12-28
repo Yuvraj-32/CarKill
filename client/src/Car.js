@@ -4,7 +4,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import { getContactShadowMaterial } from './Graphics.js';
-import { hasVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
+import { carDamage, hasVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
 import { vehicleSpec, wheelLayout } from '../../shared/vehicles.mjs';
 
 // Where things sit on each model (metres): exhaust tips, headlight beam, name tag
@@ -82,7 +82,9 @@ export class Car {
         this.group = new THREE.Group();
         this.chassis = new THREE.Group();       // body; tumbles when wrecked
         this.group.add(this.chassis);
-        this._build(vehicleMaterial(getColor(colorIndex)));
+        this.damage = carDamage(spec);
+        this._skin = vehicleMaterial(getColor(colorIndex), this.damage);        // only this car's: it shows its dents
+        this._build(this._skin, vehicleMaterial(getColor(colorIndex)));
 
         // Baked contact shadow (soft AO blob) under the car
         this.contactShadow = new THREE.Mesh(shadowPlane, getContactShadowMaterial());
@@ -111,14 +113,14 @@ export class Car {
         return lod;
     }
 
-    _build(material) {
+    _build(material, wheelMaterial) {
         const { spec, type } = this, look = LOOK[type];
         this.chassis.add(this._model(this.model + '_body', material));
 
         this.wheelPivots = [];      // FL, FR, RL, RR — same order as the physics
         this.wheels = [];
         wheelLayout(spec).forEach(({ x, z }) => {
-            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(this.model + '_wheel', material);
+            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(this.model + '_wheel', wheelMaterial);
             pivot.position.set(x, spec.wheelR, z);
             if (x < 0) model.rotation.y = Math.PI;      // hub caps face outwards
             wheel.add(model); pivot.add(wheel); this.group.add(pivot);
@@ -188,8 +190,24 @@ export class Car {
         map.needsUpdate = true;
     }
 
-    /** Undo wreck tumbling and wheel roll (respawn). */
-    resetPose() { this.chassis.rotation.set(0, 0, 0); this._spin = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
+    /** A blow at a place in the world (x, z): the body is pushed in there. hard: 0 … 1. */
+    dent(x, z, hard) {
+        const { spec } = this, p = _pos.set(x, 0, z).sub(this.group.position).applyQuaternion(_inv.copy(this.group.quaternion).invert());
+        this.dentAt(p.x, p.z, hard);
+    }
+    /** The same, for a place on the car: x to its left, z towards the nose. */
+    dentAt(x, z, hard) {
+        const w = this.spec.bodyW / 2, l = this.spec.bodyL / 2, out = Math.max(Math.abs(x) / w, Math.abs(z) / l, 0.01), hits = this.damage.uHits.value;
+        x /= out; z /= out;                                         // onto the outside of the body
+        let h = hits.find(o => o.w > 0 && Math.hypot(o.x - x, o.z - z) < 0.7);
+        if (h) { h.w = Math.min(1, h.w + hard * 0.6); return; }
+        h = hits.reduce((a, b) => (b.w < a.w ? b : a));
+        h.set(x, 0.75, z, Math.min(1, hard));
+    }
+
+    /** Undo wreck tumbling, wheel roll and damage (respawn). */
+    resetPose() { this.damage.uHits.value.forEach(h => h.set(0, 0, 0, 0)); this.damage.uHurt.value = 0; window.vehikill?.marks?.forget(this);
+        this.chassis.rotation.set(0, 0, 0); this._spin = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
 
     /**
      * Put the model exactly where the simulation has it.
@@ -216,6 +234,8 @@ export class Car {
         this.contactShadow.visible = grounded >= 2;
         if (this.beam) this.beam.visible = grounded >= 2;
         this._emitDust(grounded, dt);
+        this._skid(pose, wheel, dt);
+        this.damage.uHurt.value = Math.max(0, 1 - this.health / this.maxHealth);
         this._updateTag(dt);
     }
 
@@ -228,6 +248,19 @@ export class Car {
         const limit = (v, m) => Math.max(-m, Math.min(m, v)), ease = 1 - Math.exp(-7 * dt), c = this.chassis.rotation;
         c.z += (limit(turn * this.speed * 0.0021, 0.085) - c.z) * ease;
         c.x += (limit(-push * 0.0018, 0.05) - c.x) * ease;
+    }
+
+    /** Sliding tyres leave lines on the ground (not on ramps or in the river bed). */
+    _skid(pose, wheel, dt) {
+        const marks = window.vehikill?.marks;
+        if (!marks || dt <= 0) return;
+        const side = Math.min(1, (this.slip - 3) / 7), locked = pose.hand && Math.abs(this.speed) > 6 ? 0.75 : 0;      // handbrake: the rear wheels
+        this.wheelPivots.forEach((pivot, i) => {
+            const k = Math.max(side, i > 1 ? locked : 0) * 0.62;
+            if (k <= 0 || !this.group.visible || !wheel(i).contact) { marks.skid(this, i, 0, 0, 0, 0); return; }
+            _pos.copy(pivot.position); _pos.y -= this.spec.wheelR; _pos.applyQuaternion(this.group.quaternion).add(this.group.position);
+            marks.skid(this, i, _pos.x, _pos.z, this.spec.wheelW * 0.9, Math.abs(_pos.y) < 0.18 ? k : 0);
+        });
     }
 
     _emitDust(grounded, dt) {
@@ -250,6 +283,7 @@ export class Car {
 
     destroy() {
         this.scene.remove(this.group);
+        this._skin.dispose(); window.vehikill?.marks?.forget(this);
         // Model geometry and paint are shared by all cars; only the name tag is ours.
         if (this.nameSprite) { this.nameSprite.material.map.dispose(); this.nameSprite.material.dispose(); }
     }

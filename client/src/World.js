@@ -18,7 +18,8 @@ const THEMES = {
         groundColor: '#6c5632', groundNoise: '#8b6f3c', // Slightly richer brown
         skyTurbidity: 10, skyRayleigh: 0.6, skyElevation: 12, skyAzimuth: 210, // Brighter sky
         fogColor: 0xe69f63, fogDensity: 0.0035, // Clearer, vibrant fog
-        ambientColor: 0xffeedd, sunColor: 0xffaa55,
+        ambientColor: 0xffeedd, sunColor: 0xffc791,
+        lightElevation: 28, sunIntensity: 4.6, fill: 0.5, environment: 0.21,     // sun strong against the rest: shadows you can see
         riverColor: '#8a7040', riverEmissive: 0x0,
         groundLabel: 'wasteland',
         // Procedural surface + scattered detail
@@ -30,6 +31,7 @@ const THEMES = {
         skyTurbidity: 15, skyRayleigh: 1.2, skyElevation: 20, skyAzimuth: 90,
         fogColor: 0x7f9468, fogDensity: 0.004, // Hazy sage fog
         ambientColor: 0xdce8dc, sunColor: 0xf2f0c8,
+        lightElevation: 36, sunIntensity: 3.6, fill: 0.5, environment: 0.21,
         riverColor: '#1a4a00', riverEmissive: 0x00ff44,
         groundLabel: 'toxic',
         surface: { style: 'puddles', colorA: '#2a4020', colorB: '#5a7d3c', rough: [0.42, 0.95] },
@@ -39,7 +41,8 @@ const THEMES = {
         groundColor: '#3a3a3a', groundNoise: '#4d4d4d', // Lighter grey
         skyTurbidity: 18, skyRayleigh: 0.3, skyElevation: 8, skyAzimuth: 270,
         fogColor: 0x55556b, fogDensity: 0.006, // Clearer, striking blue-grey fog
-        ambientColor: 0xaaaacc, sunColor: 0x7777cc,
+        ambientColor: 0xaaaacc, sunColor: 0x9a9ae0,
+        lightElevation: 34, sunIntensity: 3.6, fill: 0.55, environment: 0.22,
         riverColor: '#0a0a0a', riverEmissive: 0x0,
         groundLabel: 'storm',
         surface: { style: 'streaks', colorA: '#2c2c2f', colorB: '#5c5c61', rough: [0.55, 0.95] },
@@ -159,7 +162,7 @@ export class World {
             Hazard: mat({ color: 0xe0a010, roughness: 0.6 }),
             Bark: mat({ color: 0x6b5644, map: rock.map, normalMap: rock.normalMap, roughness: 0.95 }),
             Leaf: mat({ color: leafC, normalMap: rock.normalMap, normalScale: new THREE.Vector2(1.6, 1.6), roughness: 0.85 }),
-            // Lantern bulbs glow through bloom only; no real light, to keep shading cheap.
+            // Lantern bulbs only look bright; no real light, to keep shading cheap.
             Lamp: new THREE.MeshStandardMaterial({ color: 0xffd9a0, emissive: 0xffb060, emissiveIntensity: 4.0 })
         };
         if (this.city) {                // painted steel that shines in the rain, hazard stripes that glow
@@ -555,6 +558,7 @@ export class World {
         this.quality = quality;
         if (this._waterMesh) this._waterMesh.material = this._waterMaterialFor(quality);
         this.city?.setQuality(quality);
+        this._setShadows(quality);
     }
 
     // ========================================================================
@@ -808,29 +812,39 @@ export class World {
     _setupLighting() {
         this._lights = [];
         const t = this.theme;
-        const amb = new THREE.AmbientLight(t.ambientColor, 0.35); // low: the studio environment supplies soft fill
+        const amb = new THREE.AmbientLight(t.ambientColor, 0.35 * (t.fill ?? 1)); // low: the studio environment supplies soft fill
         this.scene.add(amb); this._lights.push(amb);
 
-        const hemi = new THREE.HemisphereLight(t.ambientColor, t.groundLight ?? 0x333333, 0.65); // Boosted hemi light
+        const hemi = new THREE.HemisphereLight(t.ambientColor, t.groundLight ?? 0x333333, 0.65 * (t.fill ?? 1)); // Boosted hemi light
         this.scene.add(hemi); this._lights.push(hemi);
 
         const sun = new THREE.DirectionalLight(t.sunColor, t.sunIntensity ?? 2.8); // Boosted sun intensity
-        sun.position.copy(this.sunPosition).multiplyScalar(200);
+        // The light comes from higher up than the sun is drawn: so low, it would hardly reach the ground.
+        const from = this._sunOffset = new THREE.Vector3().setFromSphericalCoords(200, THREE.MathUtils.degToRad(90 - (t.lightElevation ?? t.skyElevation)), THREE.MathUtils.degToRad(t.skyAzimuth));
+        sun.position.copy(from);
         sun.target.position.set(HALF, 0, HALF);
         sun.position.add(sun.target.position);
         sun.castShadow = true;
         const isMobile = window.innerWidth < 768 || /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
-        sun.shadow.mapSize.set(isMobile ? 1024 : 2048, isMobile ? 1024 : 2048);
+        this._shadowsFine = !isMobile;
         sun.shadow.camera.near = 1; sun.shadow.camera.far = 600;
-        // The shadow map follows the player (see update), so it can be small and sharp.
-        const S = this._shadowSize = 60;
-        sun.shadow.camera.left = -S; sun.shadow.camera.right = S;
-        sun.shadow.camera.top = S; sun.shadow.camera.bottom = -S;
         sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.04;
-        this._sun = sun; this._sunOffset = this.sunPosition.clone().multiplyScalar(200);
-        sun.shadow.radius = 3; // soft-box style penumbra (PCFShadowMap)
+        this._sun = sun;
+        const z = this._sunOffset.clone().normalize();              // the shadow map's own axes
+        this._sunX = new THREE.Vector3(0, 1, 0).cross(z).normalize(); this._sunY = z.clone().cross(this._sunX);
+        this._setShadows(this.quality);
         this.scene.add(sun); this.scene.add(sun.target);
         this._lights.push(sun); this._lights.push(sun.target);
+    }
+
+    /** The shadow map follows the player (see update). High: finer, and further ahead. */
+    _setShadows(quality) {
+        const { shadow } = this._sun, high = quality === 'high' && this._shadowsFine, size = high ? 4096 : this._shadowsFine ? 2048 : 1024, S = this._shadowSize = high ? 80 : 60;
+        Object.assign(shadow.camera, { left: -S, right: S, top: S, bottom: -S }); shadow.camera.updateProjectionMatrix();
+        shadow.radius = high ? 2.2 : 3;                             // soft edge, in shadow map pixels
+        if (shadow.mapSize.x === size) return;
+        shadow.mapSize.set(size, size);
+        shadow.map?.dispose(); shadow.map = null;
     }
 
     _setupFog() {
@@ -841,12 +855,13 @@ export class World {
     // Update (call per frame)
     // ========================================================================
 
-    /** @param focus point the player is looking at: shadows are drawn around it */
-    update(delta, focus) {
+    /** @param focus where the player is  @param yaw which way the camera looks: shadows are drawn mostly ahead of it */
+    update(delta, focus, yaw = 0) {
         if (focus) {
-            // Move in whole steps so shadow edges don't shimmer.
-            const step = 2, t = this._sun.target.position;
-            t.set(Math.round(focus.x / step) * step, 0, Math.round(focus.z / step) * step);
+            // Move in whole shadow map pixels so shadow edges don't shimmer.
+            const ahead = this._shadowSize * 0.6, t = this._sun.target.position.set(focus.x + Math.sin(yaw) * ahead, 0, focus.z + Math.cos(yaw) * ahead);
+            const pixel = this._shadowSize * 2 / this._sun.shadow.mapSize.x, x = t.dot(this._sunX), y = t.dot(this._sunY);
+            t.addScaledVector(this._sunX, Math.round(x / pixel) * pixel - x).addScaledVector(this._sunY, Math.round(y / pixel) * pixel - y);
             this._sun.position.copy(t).add(this._sunOffset);
             for (const { mesh, range } of this._ranged) {
                 const b = mesh.boundingSphere;
