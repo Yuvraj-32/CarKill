@@ -292,13 +292,13 @@ export class GameRoom {
     }
     describePlayers() { return [...this.players.values()].map(p => this.describe(p)); }
 
-    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle, handbrake] */
+    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle, handbrake, grip…] */
     getSnapshot() {
         const out = [];
         for (const p of this.players.values()) {
             const s = this.physics.getState(p.id);
             out.push([p.id, p.life, p.lastSeq, Math.round(p.health), p.coins, r2(p.throttle), r2(p.steer),
-                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer), p.hand]);
+                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer), p.hand, ...s.grip.map(r2)]);
         }
         return out;
     }

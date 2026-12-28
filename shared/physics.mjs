@@ -177,7 +177,7 @@ export class ArenaPhysics {
         if (!car) return;
         car.body.setTranslation({ x, y, z }, true); car.body.setRotation(yawQuat(yaw), true);
         car.body.setLinvel({ x: 0, y: 0, z: 0 }, true); car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        car.steer = 0; car.slide = 0; car.knock = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
+        car.steer = 0; car.slide = 0; car.knock = 0; car.level = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
     }
 
     /** Take a wreck out of the simulation (or bring it back). */
@@ -253,6 +253,7 @@ export class ArenaPhysics {
         const p = body.translation();
         if (Math.hypot(p.x - car.anchor.x, p.z - car.anchor.z) > 0.6) { car.anchor = { x: p.x, z: p.z }; car.stuck = 0; }
         else if (Math.abs(input.throttle) > 0.5 && !input.hand) car.stuck += DT;
+        if (car.stuck > STUCK_SECONDS && this._againstCar(car)) car.stuck = 0;      // two cars pushing each other are not wedged: no jumping about in a fight
         if (car.stuck > STUCK_SECONDS) {
             const k = car.hops++ % 2 ? 4 : -4;
             car.stuck = 0;
@@ -323,6 +324,12 @@ export class ArenaPhysics {
         body.setAngvel({ x: up.x * spin + (w.x - up.x * spin) * keep - up.z * back, y: up.y * spin + (w.y - up.y * spin) * keep, z: up.z * spin + (w.z - up.z * spin) * keep + up.x * back }, true);
     }
 
+    _againstCar(car) {
+        let touching = false;
+        this.world.contactPairsWith(car.shell, (other) => { this.world.contactPair(car.shell, other, (m) => { touching ||= m.numContacts() > 0; }); });
+        return touching;
+    }
+
     /** Where two cars touch, and the level direction of the push from a to b (given: from centre to centre). */
     _touch(a, b, x, z) {
         const pa = a.body.translation(), pb = b.body.translation();
@@ -343,7 +350,8 @@ export class ArenaPhysics {
         const car = this.cars.get(id);
         if (!car) return null;
         const p = car.body.translation(), q = car.body.rotation(), v = car.body.linvel(), w = car.body.angvel();
-        return { p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: [v.x, v.y, v.z], w: [w.x, w.y, w.z], steer: car.steer };
+        return { p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: [v.x, v.y, v.z], w: [w.x, w.y, w.z], steer: car.steer,
+                 grip: [car.slide, car.knock, Math.max(0, car.level), car.stuck, car.flipped, car.hops % 2] };
     }
 
     setState(id, s) {
@@ -354,6 +362,7 @@ export class ArenaPhysics {
         car.body.setLinvel({ x: s.v[0], y: s.v[1], z: s.v[2] }, true);
         if (s.w) car.body.setAngvel({ x: s.w[0], y: s.w[1], z: s.w[2] }, true);
         car.steer = s.steer;
+        if (s.grip) [car.slide, car.knock, car.level, car.stuck, car.flipped, car.hops] = s.grip;
     }
 
     /** Per-wheel visual data: suspension drop from rest pose (m), roll angle, contact. */

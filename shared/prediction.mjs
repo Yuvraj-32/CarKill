@@ -1,19 +1,19 @@
 // ============================================================================
 // prediction.mjs — The browser's copy of the simulation.
-//  • Own car: driven immediately from local input, then gently corrected when
-//    the server's result for the same input arrives.
-//  • Other cars: set to the server's state 20×/s and simulated in between.
+//  • Your own input counts at once, so the browser is a little ahead of the server.
+//  • 20×/s the server's state arrives. All cars are put there together and the
+//    inputs it has not seen yet are played again, so a crash happens between the
+//    same cars, at the same moment, with the same grip as on the server.
 // Corrections never pop: the difference goes into a visual offset that fades.
 // ============================================================================
 import { ArenaPhysics, DT, cleanInput } from './physics.mjs';
 import { buildLayout } from './layout.mjs';
 
-const SNAP_DISTANCE = 1.5;      // m of error above which we stop being gentle
 const TELEPORT = 12;            // m of error that is shown as a jump instead of a glide
-const BLEND_POS = 0.2, BLEND_VEL = 0.35;
 const FADE_PER_SEC = 9;         // how fast the visual offset disappears
 const MAX_GLIDE = 14;                   // m/s, the fastest a picture may slide towards the truth
 const MAX_STEPS = 6;            // per frame, so a stalled tab can't freeze itself
+const MAX_REPLAY = 45;          // ticks played again at most (0.75 s of lag)
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const add = (a, b, k = 1) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
@@ -31,7 +31,7 @@ function nlerp(a, b, t) {
 /** Undo GameRoom.getSnapshot()'s packing. */
 export function unpackCar(a) {
     return { id: a[0], life: a[1], lastSeq: a[2], health: a[3], coins: a[4], throttle: a[5], steerInput: a[6], hand: a[21],
-             state: { p: a.slice(7, 10), q: a.slice(10, 14), v: a.slice(14, 17), w: a.slice(17, 20), steer: a[20] } };
+             state: { p: a.slice(7, 10), q: a.slice(10, 14), v: a.slice(14, 17), w: a.slice(17, 20), steer: a[20], grip: a.slice(22, 28) } };
 }
 
 export class ClientSim {
@@ -44,8 +44,9 @@ export class ClientSim {
         this.views = new Map();         // id → { life, alive, prev, cur, offP, offQ }
         this.input = cleanInput(null);
         this._seq = previous?._seq ?? 0; this._acc = 0;
-        this._history = new Map();      // seq → own state after that input
+        this._history = new Map();      // seq → { input, p } of our own car
         this._unsent = [];
+        this._news = null;               // newest server state, not yet used
         this.lastError = 0;
     }
 
@@ -64,6 +65,7 @@ export class ClientSim {
 
     /** Advance by real time. Returns crashes that happened, for sparks and sound. */
     advance(seconds) {
+        if (this._news) { this._catchUp(this._news); this._news = null; }
         this._acc = Math.min(this._acc + seconds, DT * MAX_STEPS);
         const impacts = [];
         while (this._acc >= DT) {
@@ -77,7 +79,7 @@ export class ClientSim {
             impacts.push(...this.physics.step().impacts);
             for (const [id, v] of this.views) if (v.alive) { v.prev = v.cur; v.cur = this.physics.getState(id); }
             if (me?.alive) {
-                this._history.set(this._seq, me.cur);
+                this._history.set(this._seq, { input: this.input, p: me.cur.p });
                 if (this._history.size > 240) this._history.delete(this._history.keys().next().value);
             }
         }
@@ -96,48 +98,41 @@ export class ClientSim {
         return { first: this._seq - inputs.length + 1, inputs };
     }
 
-    /** @param cars array of unpackCar() results */
-    applySnapshot(cars) {
-        for (const c of cars) {
-            const view = this.views.get(c.id);
-            if (!view || !view.alive || c.life !== view.life || c.health <= 0) continue;
-            if (c.id === this.myId) this._correctOwn(view, c);
-            else {
-                this._move(view, c.id, c.state);
-                this.physics.setInput(c.id, { throttle: c.throttle, steer: c.steerInput, hand: c.hand });
-            }
+    /** @param cars array of unpackCar() results. Used at the next advance(); only the newest matters. */
+    applySnapshot(cars) { this._news = cars; }
+
+    /** Everyone to where the server has them, then our own inputs since then again. */
+    _catchUp(cars) {
+        const known = cars.filter(c => { const v = this.views.get(c.id); return v?.alive && c.life === v.life && c.health > 0; });
+        if (!known.length) return;
+        const before = new Map([...this.views].filter(([, v]) => v.alive).map(([id]) => [id, this.pose(id)]));
+        const others = [...before.keys()].filter(id => !known.some(c => c.id === id)).map(id => [id, this.physics.getState(id)]);     // no news of them: leave them alone
+        const own = known.find(c => c.id === this.myId);
+        for (const c of known) {
+            this.physics.setState(c.id, c.state);
+            this.physics.setInput(c.id, { throttle: c.throttle, steer: c.steerInput, hand: c.hand });
+            this.views.get(c.id).prev = this.views.get(c.id).cur = c.state;
         }
-    }
-
-    _correctOwn(view, c) {
-        const then = this._history.get(c.lastSeq);
-        if (!then) return;
-        for (const seq of this._history.keys()) if (seq < c.lastSeq) this._history.delete(seq); else break;
-
-        const eP = sub(c.state.p, then.p), eV = sub(c.state.v, then.v), eW = sub(c.state.w, then.w);
-        const eQ = mul(c.state.q, inv(then.q)), dist = len(eP);
-        this.lastError = dist;
-        const angle = 2 * Math.acos(Math.min(1, Math.abs(eQ[3])));
-        if (dist < 0.01 && angle < 0.004 && len(eV) < 0.05) return;
-
-        const hard = dist > SNAP_DISTANCE || angle > 0.5;
-        const kP = hard ? 1 : BLEND_POS, kV = hard ? 1 : BLEND_VEL, dQ = nlerp(IDENTITY, eQ, kP);
-        const fix = (s) => ({ p: add(s.p, eP, kP), q: nlerp(mul(dQ, s.q), mul(dQ, s.q), 0), v: add(s.v, eV, kV), w: add(s.w, eW, kV), steer: s.steer });
-        this._move(view, this.myId, fix(this.physics.getState(this.myId)));
-        for (const [seq, s] of this._history) this._history.set(seq, fix(s));      // so the same error isn't corrected twice
-    }
-
-    /** Put a car's body somewhere else without the picture jumping. */
-    _move(view, id, state) {
-        const d = sub(state.p, view.cur.p);
-        if (len(d) < TELEPORT) {
-            view.offP = sub(view.offP, d);
-            view.offQ = mul(view.offQ, mul(view.cur.q, inv(state.q)));
-        } else { view.offP = [0, 0, 0]; view.offQ = IDENTITY; }
-        const dPrev = sub(view.prev.p, view.cur.p), qPrev = mul(view.prev.q, inv(view.cur.q));
-        view.cur = state;
-        view.prev = { ...state, p: add(state.p, dPrev), q: mul(qPrev, state.q) };
-        this.physics.setState(id, state);
+        if (own) {
+            const then = this._history.get(own.lastSeq);
+            if (then) this.lastError = len(sub(own.state.p, then.p));
+            for (const seq of this._history.keys()) if (seq <= own.lastSeq) this._history.delete(seq); else break;
+            const again = [...this._history.values()].slice(-MAX_REPLAY);
+            again.forEach((h, i) => {
+                this.physics.setInput(this.myId, h.input);
+                this.physics.step();
+                h.p = this.physics.getState(this.myId).p;
+                if (i >= again.length - 2) for (const [id, v] of this.views) if (v.alive) { v.prev = v.cur; v.cur = this.physics.getState(id); }
+            });
+        }
+        for (const [id, s] of others) { this.physics.setState(id, s); const v = this.views.get(id); v.prev = v.cur = s; }
+        // The picture stays where it was; the difference fades away.
+        for (const [id, was] of before) {
+            const v = this.views.get(id);
+            v.offP = [0, 0, 0]; v.offQ = IDENTITY;
+            const now = this.pose(id), d = sub(was.p, now.p);
+            if (len(d) < TELEPORT) { v.offP = d; v.offQ = mul(was.q, inv(now.q)); }
+        }
     }
 
     /** Smooth pose for drawing: { p, q, v, steer } between the last two ticks. */

@@ -331,10 +331,10 @@ export class Game {
     /** Our own car took part: shake, a push on the camera against the blow, and the sound. */
     _feelCrash(force) {
         const now = performance.now();
-        this.shake = Math.max(this.shake, 0.15 + force * 1.3);
+        if (now < this._crashMute) return;                          // one crash is often several quick touches: feel it once
+        this.shake = Math.max(this.shake, 0.1 + force * 0.6);
         this._kick = Math.max(this._kick, force);
-        if (now < this._crashMute) return;
-        this._crashMute = now + 200;
+        this._crashMute = now + 350;
         this.audio?.playCrash(force);
     }
 
@@ -429,7 +429,10 @@ export class Game {
         const long = Math.max(0, car.spec.bodyL - 5) * 0.9, back = 10.5 + long + pace * 2 - this._kick * 2.2, groundY = Math.max(p.y, 0);
         this._camY = first || this._camY === undefined ? groundY : this._camY + (groundY - this._camY) * (1 - Math.exp(-6 * delta));
         cam.position.set(p.x - sin * back, this._camY + 5.2 + long * 0.3, p.z - cos * back);
-        if (this.shake) cam.position.add(_look.set(Math.random() - 0.5, (Math.random() - 0.5) * 0.5, Math.random() - 0.5).multiplyScalar(this.shake));
+        if (this.shake) {                                           // a quick smooth wobble; random jumps every frame made the car itself look like it was shaking
+            const t = performance.now() / 1000, wide = Math.sin(t * 47) * 0.5 * this.shake;
+            cam.position.add(_look.set(cos * wide, Math.sin(t * 61) * 0.25 * this.shake, -sin * wide));
+        }
         cam.lookAt(_look.set(p.x + sin * 7, this._camY + 1.3, p.z + cos * 7));
         const fov = 66 + pace * 10;
         if (Math.abs(cam.fov - fov) > 0.05) { cam.fov += (fov - cam.fov) * (1 - Math.exp(-4 * delta)); cam.updateProjectionMatrix(); }

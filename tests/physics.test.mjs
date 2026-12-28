@@ -194,6 +194,12 @@ test('the supercar really outruns the car', () => {
     const a = at('super'), b = at('car'); report('262 m:', a, b); assert.ok(a < b * 0.9, `${a} s vs ${b} s`);
 });
 
+test('two cars pushing nose to nose stay on the ground', () => {
+    const s = sim(EMPTY); s.addCar('A', 'car', 150, 40, 0); s.addCar('B', 'car', 150, 48, Math.PI);
+    let high = 0; run(s, 6, () => { for (const id of 'AB') { s.setInput(id, { throttle: 1, steer: 0, hand: 0 }); high = Math.max(high, s.getState(id).p[1]); } });
+    assert.ok(high < 0.3, `jumped ${high.toFixed(2)} m`);
+});
+
 test('after a crash: nobody climbs or rolls over, a hit in the tail spins the car, and it grips again', () => {
     for (const [A, B] of [['car', 'car'], ['pickup', 'pickup'], ['super', 'van'], ['plough', 'buggy'], ['buggy', 'tank'], ['buggy', 'super'], ['monster', 'super'], ['van', 'buggy'], ['pickup', 'hotrod']]) for (const [how, yaw, side] of [['head-on', Math.PI, 0], ['head-on, off centre', Math.PI, 0.9], ['side', Math.PI / 2, 0], ['tail', Math.PI / 2, 1.4], ['rear', 0, 0]]) {
         const s = sim(EMPTY); s.addCar('A', A, 150 + side, 40, 0); s.addCar('B', B, 150, 52, yaw); run(s, 0.3);

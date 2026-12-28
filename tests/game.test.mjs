@@ -4,6 +4,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { GameRoom, RULES } from '../server/GameRoom.js';
 import { ClientSim, unpackCar } from '../shared/prediction.mjs';
 import { VEHICLES, VEHICLE_IDS } from '../shared/vehicles.mjs';
+import { crash as watchCrash } from '../training/crash_feel.mjs';
 import { createSeededRng, HALF, RIVER } from '../shared/layout.mjs';
 
 const events = (room, name) => room.drainMessages().filter(m => m.event === name).map(m => m.data);
@@ -40,6 +41,15 @@ function network({ oneWayMs, jitterMs, seconds, seed = 1, drive }) {
     return { room, sims, median: stats.err[stats.err.length >> 1], p95: stats.err[Math.floor(stats.err.length * .95)], jump: stats.jump };
 }
 const weave = (id, t, s) => s.setInput(1, Math.sin(t * 1.7 + (id === 'B' ? 1 : 0)) * 0.9);
+
+test('a crash looks the same on the screen as on the server, whatever the lag', () => {
+    for (const oneWayMs of [1, 60, 110]) {
+        let real = 0, seen = 0, apart = 0;
+        for (let seed = 1; seed <= 12; seed++) { const r = watchCrash({ oneWayMs, seed }); if (r) { real += r.real.jolt + r.realFoe.jolt; seen += r.seen.jolt + r.foe.jolt; apart = Math.max(apart, r.apart); } }
+        assert.ok(real > 0 && seen < real * 1.35, `${oneWayMs} ms: jolts ${real.toFixed(0)} on the server, ${seen.toFixed(0)} on the screen`);
+        assert.ok(apart < 0.3, `${oneWayMs} ms: ${apart.toFixed(2)} m apart`);
+    }
+});
 
 test('prediction stays accurate while drifting on the handbrake', () => {
     const drift = (id, t, s) => s.setInput(1, Math.sin(t * 1.7 + (id === 'B' ? 1 : 0)) * 0.9, t % 2.5 < 0.7 ? 1 : 0);
