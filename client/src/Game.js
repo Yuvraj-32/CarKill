@@ -24,6 +24,8 @@ const SEND_EVERY = 1 / 30;
 const IS_MOBILE = () => window.innerWidth < 768 || /Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
 const _v = new THREE.Vector3(), _look = new THREE.Vector3();
 
+const pairOf = (a, b) => (a < b ? `${a}|${b}` : `${b}|${a}`);
+
 export class Game {
     /** @param map the arena picked on the start screen, or null for any */
     constructor(container, playerName, vehicleType, map, audioManager) {
@@ -38,6 +40,8 @@ export class Game {
         this.isDead = false;
         this.dying = null;              // { time, spin, vy, killer } while our wreck is flying
         this.shake = 0; this.flash = 0;
+        this._kick = 0;                 // camera pushed in by a blow, 1 = hardest
+        this._crashShown = new Map();   // pair of cars → when we last drew their crash
         this.keys = {};
         this._sendTimer = 0; this._crashMute = 0; this._camYaw = null;
         this._waiting = [];             // server messages that arrived before we were ready
@@ -115,6 +119,7 @@ export class Game {
             this.keys[e.code] = true;
             if (e.code === 'Space') e.preventDefault();         // don't scroll the page
             if (e.code === 'KeyG' && !e.repeat) this.gfx.cycleSetting();
+            if (e.code === 'KeyB' && !e.repeat) { this._watching = !this._watching; this.network.watchBots(this._watching); this.hud.showThoughts(this._watching ? [] : null); }
         });
         window.addEventListener('keyup', (e) => { this.keys[e.code] = false; });
         window.addEventListener('blur', () => { for (const k in this.keys) this.keys[k] = false; });
@@ -143,6 +148,7 @@ export class Game {
 
         net.on('status', (d) => this.hud.showConnectionStatus(d.state, d.text));
         net.on('init', async (d) => {
+            if (this._watching) net.watchBots(true);            // after a lost connection
             this._loadingMap = true;
             [this.RAPIER] = await Promise.all([rapierReady, modelsReady, this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
             this._loadingMap = false;
@@ -177,6 +183,7 @@ export class Game {
         on('playerRespawned', (p) => this._placePlayer(p));
         on('playerDied', (d) => this._onPlayerDied(d));
         on('hit', (d) => this._onHit(d));
+        on('thoughts', (list) => { if (this._watching) this.hud.showThoughts(list); });
         on('leaderboard', (d) => this.hud.updateLeaderboard(d, net.id));
         on('coinCollected', ({ coins }) => { this.hud.updateCoins(this.coins = coins); this.audio?.playCoin(); });
         on('coinsSpawned', (list) => list.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value)));
@@ -275,11 +282,15 @@ export class Game {
 
     _onHit(d) {
         const at = _v.fromArray(d.at), mine = d.victimId === this.network.id || d.attackerId === this.network.id;
-        this.particles.spawnCollision(at.clone(), Math.min(2.5, d.force / 20));
+        // Normally our own simulation has already shown this crash; if not, show it now.
+        if (performance.now() - (this._crashShown.get(pairOf(d.attackerId, d.victimId)) ?? -1e9) > 600) {
+            this.particles.spawnCrash(at, Math.min(1, d.force / 45));
+            if (mine) this._feelCrash(Math.min(1, d.force / 45));
+        }
         if (!mine) return;
-        this.shake = Math.max(this.shake, Math.min(2, d.force * 0.05));
-        this._playCrash();
-        if (d.victimId === this.network.id) this.flash = 0.5;
+        const hit = d.victimId === this.network.id, taken = hit ? d.damage : d.attackerDamage, dealt = hit ? d.attackerDamage : d.damage;
+        if (taken) this.flash = 0.5;
+        this.hud.showCrash(d.type, dealt, taken);
     }
 
     _onPlayerDied(d) {
@@ -299,11 +310,32 @@ export class Game {
         VEHICLE_IDS.filter(id => VEHICLES[id].price <= this.coins).reduce((last, id) => last.then(() => loadVehicle(id)).catch(() => {}), Promise.resolve());
     }
 
-    _playCrash() {
+    /** Something hit something in our own simulation: show it at once, without waiting for the server. */
+    _showImpact(hit) {
+        const a = this.cars[hit.a], own = hit.a === this.network.id || hit.b === this.network.id, force = Math.min(1, hit.closing / 40);
+        if (!a?.group.visible || hit.closing < (hit.b ? 3 : 5)) return;
+        const v = this.sim.physics.getState(hit.a)?.v ?? [0, 0, 0];
+        if (hit.b) {
+            const key = pairOf(hit.a, hit.b), now = performance.now();
+            if (now - (this._crashShown.get(key) ?? -1e9) < 250) return;
+            this._crashShown.set(key, now);
+            this.particles.spawnCrash(_v.set(hit.at.x, Math.max(0.5, hit.at.y), hit.at.z), force, v[0], v[2]);
+        } else {                                                    // scenery: on the side it was driving towards
+            const back = a.speed < -1 ? -1 : 1;
+            _v.set(0, 0.7, back * a.spec.bodyL / 2).applyQuaternion(a.group.quaternion).add(a.group.position);
+            this.particles.spawnCrash(_v, force * 0.7, v[0], v[2]);
+        }
+        if (own) this._feelCrash(hit.b ? force : force * 0.7);
+    }
+
+    /** Our own car took part: shake, a push on the camera against the blow, and the sound. */
+    _feelCrash(force) {
         const now = performance.now();
+        this.shake = Math.max(this.shake, 0.15 + force * 1.3);
+        this._kick = Math.max(this._kick, force);
         if (now < this._crashMute) return;
-        this._crashMute = now + 250;
-        this.audio?.playCrash();
+        this._crashMute = now + 200;
+        this.audio?.playCrash(force);
     }
 
     // ========================================================================
@@ -317,11 +349,7 @@ export class Game {
 
         // 1. Predict
         this._readInput();
-        for (const hit of this.sim.advance(delta)) {
-            if ((hit.a !== this.network.id && hit.b !== this.network.id) || hit.closing < 5) continue;
-            this.shake = Math.max(this.shake, Math.min(1.5, hit.closing * 0.04));
-            this._playCrash();
-        }
+        for (const hit of this.sim.advance(delta)) this._showImpact(hit);
         this._sendTimer += delta;
         if (this._sendTimer >= SEND_EVERY) {
             this._sendTimer %= SEND_EVERY;
@@ -351,6 +379,7 @@ export class Game {
             this.hud.updateSpeed(alive ? me.speed : 0);
             this.gfx.setFocusWorld(me.group.position);
         }
+        this._kick *= Math.exp(-6 * delta);
         this.shake = this.shake < 0.01 ? 0 : this.shake * Math.pow(0.9, delta * 60);
         if (this.flash > 0) {
             this.flash = Math.max(0, this.flash - delta * 5);
@@ -393,10 +422,11 @@ export class Game {
             const yaw = Math.atan2(f.x, f.z);
             if (first) this._camYaw = yaw;
             const d = Math.atan2(Math.sin(yaw - this._camYaw), Math.cos(yaw - this._camYaw));
-            this._camYaw += d * (1 - Math.exp(-5.5 * delta));
+            const knock = this.sim.physics.cars.get(this.network.id)?.knock ?? 0;
+            this._camYaw += d * (1 - Math.exp(-(5.5 - 3.5 * knock) * delta));       // hit and spinning: hold the view steadier, so the car is seen to spin
         }
         const y = this._camYaw ?? 0, sin = Math.sin(y), cos = Math.cos(y), pace = Math.min(1, Math.abs(car.speed) / 45);
-        const long = Math.max(0, car.spec.bodyL - 5) * 0.9, back = 10.5 + long + pace * 2, groundY = Math.max(p.y, 0);
+        const long = Math.max(0, car.spec.bodyL - 5) * 0.9, back = 10.5 + long + pace * 2 - this._kick * 2.2, groundY = Math.max(p.y, 0);
         this._camY = first || this._camY === undefined ? groundY : this._camY + (groundY - this._camY) * (1 - Math.exp(-6 * delta));
         cam.position.set(p.x - sin * back, this._camY + 5.2 + long * 0.3, p.z - cos * back);
         if (this.shake) cam.position.add(_look.set(Math.random() - 0.5, (Math.random() - 0.5) * 0.5, Math.random() - 0.5).multiplyScalar(this.shake));

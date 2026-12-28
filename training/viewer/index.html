@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Vehikill 2D training arena</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  * { box-sizing: border-box; } [hidden] { display: none !important; }
+  body { margin: 0; height: 100vh; display: flex; background: #16181d; color: #d9dde5; font: 14px/1.45 system-ui, "Segoe UI", sans-serif; }
+  #stage { flex: 1; min-width: 0; position: relative; } canvas { width: 100%; height: 100%; display: block; }
+  aside { width: 330px; padding: 14px; overflow: auto; background: #1f2229; }
+  h1 { font-size: 16px; margin: 0 0 10px; } .row { display: grid; grid-template-columns: 74px 1fr; gap: 6px; align-items: center; margin-bottom: 6px; }
+  select, button { font: inherit; color: inherit; background: #2c303a; border: 1px solid #444a57; border-radius: 6px; padding: 5px 8px; }
+  button:hover { background: #3a4050; } .buttons { display: flex; gap: 6px; margin: 10px 0; flex-wrap: wrap; }
+  .car { border-radius: 8px; background: #282c35; padding: 10px; margin-top: 10px; } .car b { font-size: 15px; }
+  .bar { height: 9px; background: #444a57; border-radius: 5px; overflow: hidden; margin: 5px 0; } .bar i { display: block; height: 100%; }
+  .read { display: grid; grid-template-columns: 74px 1fr 38px; gap: 6px; align-items: center; font-size: 12px; } .read .bar { margin: 0; }
+  #inputs { columns: 2; font-size: 11px; margin-top: 8px; } #inputs div { display: flex; justify-content: space-between; gap: 4px; break-inside: avoid; }
+  #log { font-size: 12px; margin-top: 10px; min-height: 90px; } .dim { color: #98a0b0; } details { margin-top: 10px; }
+</style></head><body>
+<div id="stage"><canvas id="c"></canvas></div>
+<aside>
+  <h1>2D training arena</h1>
+  <div class="row"><span style="color:#ff8a4c">Orange</span><select id="a"></select></div>
+  <div class="row"><span style="color:#5ab4ff">Blue</span><select id="b"></select></div>
+  <div class="row"><span>Vehicles</span><select id="type"></select></div>
+  <div class="row"><span>Map</span><select id="theme"></select></div>
+  <div class="row"><span>Physics</span><select id="sim"><option value="2d">2D training arena</option><option value="3d">Real 3D game physics</option></select></div>
+  <div class="row"><span>Speed</span><select id="speed"><option>0.5</option><option selected>1</option><option>3</option><option>8</option></select></div>
+  <div class="buttons"><button id="new">New fight</button><button id="pause">Pause</button><button id="zoom">Whole arena</button></div>
+  <div class="dim" id="keys" hidden>You drive with W A S D or the arrows, Space is the handbrake.</div>
+  <div class="car" id="car0"></div><div class="car" id="car1"></div>
+  <div id="log"></div>
+  <details><summary>What Orange senses (54 numbers)</summary><div id="inputs"></div></details>
+</aside>
+<script type="module">
+import { Duel } from '/training/duel.mjs';
+import { turn } from '/training/match.mjs';
+import { ARENA_SIZE, HALF, RIVER, BRIDGES, RAMPS } from '/shared/layout.mjs';
+import { VEHICLES, VEHICLE_IDS } from '/shared/vehicles.mjs';
+import { MAPS, MAP_IDS } from '/shared/maps.mjs';
+import { DRIVERS } from '/server/bots/drivers.mjs';
+import { Adaptive, makeDriver } from '/server/bots/adaptive.mjs';
+import { INPUT_NAMES, SENSES, feelers } from '/server/bots/senses.mjs';
+
+const $ = (id) => document.getElementById(id), COLOURS = ['#ff8a4c', '#5ab4ff'], ctx = $('c').getContext('2d'), keys = {};
+const You = { style: 'You', mode: 'you drive', drive() { const k = (...l) => l.some(c => keys[c]); return [(k('KeyA', 'ArrowLeft') ? 1 : 0) - (k('KeyD', 'ArrowRight') ? 1 : 0), (k('KeyW', 'ArrowUp') ? 1 : 0) - (k('KeyS', 'ArrowDown') ? 1 : 0), k('Space') ? 1 : 0]; } };
+const fill = (id, list, chosen) => { $(id).innerHTML = list.map(([v, t]) => `<option value="${v}"${v === chosen ? ' selected' : ''}>${t}</option>`).join(''); };
+const minds = [['Adaptive', 'Adaptive bot'], ...Object.keys(DRIVERS).map(n => [n, n]), ['You', 'You (keyboard)']];
+fill('a', minds, 'Adaptive'); fill('b', minds, 'Berserker');
+fill('type', [['', 'Random'], ...VEHICLE_IDS.map(t => [t, 'Both: ' + VEHICLES[t].name])], 'car'); fill('theme', [['', 'Random'], ...MAP_IDS.map(t => [t, MAPS[t].name])], 'wasteland');
+
+let duel, players, before, now, owed = 0, paused = false, whole = false, over = 0, real = null, score = [0, 0], log = [], busy = false;
+const make = (n) => (n === 'You' ? You : n === 'Adaptive' ? new Adaptive() : makeDriver(n));
+
+async function start(clear) {
+    if (busy) return; busy = true;
+    if ($('sim').value === '3d' && !real) { const m = await import('/vendor/rapier/rapier.mjs'), R = m.default ?? m; await R.init(); const { ArenaPhysics } = await import('/shared/physics.mjs'); real = (l) => new ArenaPhysics(R, l); }
+    duel?.sim?.dispose();
+    duel = new Duel($('sim').value === '3d' ? real : undefined);
+    const t = $('type').value; duel.reset({ theme: $('theme').value || undefined, types: t ? [t, t] : undefined });
+    players = [make($('a').value), make($('b').value)]; before = now = duel.views; owed = 0; over = 0;
+    if (clear) { score = [0, 0]; log = []; }
+    $('keys').hidden = ![$('a').value, $('b').value].includes('You'); busy = false; panel();
+}
+for (const id of ['a', 'b', 'type', 'theme', 'sim']) $(id).onchange = (e) => { e.target.blur(); start(true); };
+$('speed').onchange = (e) => e.target.blur();
+$('new').onclick = (e) => { e.target.blur(); start(false); };
+$('pause').onclick = (e) => { e.target.blur(); paused = !paused; e.target.textContent = paused ? 'Continue' : 'Pause'; };
+$('zoom').onclick = (e) => { e.target.blur(); whole = !whole; e.target.textContent = whole ? 'Follow the cars' : 'Whole arena'; };
+addEventListener('keydown', (e) => { keys[e.code] = true; if (/Arrow|Space/.test(e.code) && e.target === document.body) e.preventDefault(); });
+addEventListener('keyup', (e) => { keys[e.code] = false; }); addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+
+const NAMES = { headOn: 'head-on', rear: 'rear hit', side: 'side hit' }, WHO = ['Orange', 'Blue'];
+function step() {
+    before = duel.views; const r = turn(duel, players); now = duel.views;
+    for (const h of r.hits) log.unshift(`${duel.time.toFixed(0)} s: ${WHO[h.by]} ${NAMES[h.type] ?? h.type}, Orange −${(h.damage[0] * 100).toFixed(0)} %, Blue −${(h.damage[1] * 100).toFixed(0)} %`);
+    r.died.forEach((d, i) => { if (d && d !== 'crash') log.unshift(`${duel.time.toFixed(0)} s: ${WHO[i]} fell into the ${d}`); });
+    if (r.over) { over = 2; if (r.winner !== null) score[r.winner]++; log.unshift(r.winner === null ? 'No winner' : `${WHO[r.winner]} wins`); }
+    log.length = Math.min(log.length, 6);
+}
+
+function panel() {
+    [0, 1].forEach(i => {
+        const m = players[i], h = duel.health[i], t = duel.trackers[i], box = $('car' + i), read = m.read, part = (v, c) => `<div class="bar"><i style="width:${Math.round(v * 100)}%;background:${c}"></i></div>`;
+        box.innerHTML = `<b style="color:${COLOURS[i]}">${m.style}</b> <span class="dim">${VEHICLES[duel.types[i]].name} · won ${score[i]}</span>${part(h, h > 0.6 ? '#2ecc71' : h > 0.3 ? '#f39c12' : '#e74c3c')}
+          <div>${m === You ? 'you drive' : m.mode || '–'} · <span class="dim">${{ VISIBLE: 'sees the other', MEMORY: 'remembers', HIT: 'felt a hit', SEARCH: 'searching' }[t.state]}</span></div>`
+          + (m instanceof Adaptive ? `<div style="margin:6px 0">Plays <b style="color:#ffcf4d">${m.playing}</b> <span class="dim">against ${m.against ?? 'Unclear'} · watched ${read.seconds.toFixed(0)} s</span></div>`
+            + (read.all ? Object.entries(read.all).map(([n, v]) => `<div class="read"><span>${n}</span>${part(v, '#ffcf4d')}<span>${Math.round(v * 100)} %</span></div>`).join('') : '<div class="dim">Needs 6 s of watching before it reads a style.</div>') : '');
+    });
+    $('log').innerHTML = log.map(l => `<div>${l}</div>`).join('');
+    $('inputs').innerHTML = INPUT_NAMES.map((n, i) => `<div><span class="dim">${n}</span><span>${duel.inputs[0][i].toFixed(2)}</span></div>`).join('');
+}
+
+const cam = { x: HALF, z: HALF, s: 3 };
+const mix = (a, b, t) => { const yaw = Math.atan2(a.fx, a.fz), d = Math.atan2(Math.sin(Math.atan2(b.fx, b.fz) - yaw), Math.cos(Math.atan2(b.fx, b.fz) - yaw)), y = yaw + d * t; return { ...b, x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t, y: a.y + (b.y - a.y) * t, fx: Math.sin(y), fz: Math.cos(y), yaw: y }; };
+function draw(dt) {
+    const c = $('c'), W = c.clientWidth, H = c.clientHeight, k = devicePixelRatio || 1;
+    if (c.width !== Math.round(W * k) || c.height !== Math.round(H * k)) { c.width = Math.round(W * k); c.height = Math.round(H * k); }
+    const t = Math.min(1, owed / 0.1), v = [0, 1].map(i => mix(before[i], now[i], t)), L = duel.layout;
+    const wide = Math.max(Math.abs(v[0].x - v[1].x) / W, Math.abs(v[0].z - v[1].z) / H), goal = whole ? { x: HALF, z: HALF, s: Math.min(W, H) / ARENA_SIZE * 0.97 } : { x: (v[0].x + v[1].x) / 2, z: (v[0].z + v[1].z) / 2, s: Math.min(9, Math.max(Math.min(W, H) / ARENA_SIZE, 0.62 / Math.max(wide, 0.01))) }, e = 1 - Math.exp(-4 * dt);
+    for (const q in cam) cam[q] += (goal[q] - cam[q]) * e;
+    ctx.setTransform(k, 0, 0, k, 0, 0); ctx.fillStyle = '#0e1013'; ctx.fillRect(0, 0, W, H);
+    ctx.setTransform(-cam.s * k, 0, 0, -cam.s * k, (W / 2 + cam.x * cam.s) * k, (H / 2 + cam.z * cam.s) * k);      // north up, and left is left for a driver going north
+    const rect = (x, z, w, d, f) => { ctx.fillStyle = f; ctx.fillRect(x - w / 2, z - d / 2, w, d); }, disc = (x, z, r, f) => { ctx.fillStyle = f; ctx.beginPath(); ctx.arc(x, z, r, 0, 7); ctx.fill(); };
+    rect(HALF, HALF, ARENA_SIZE, ARENA_SIZE, '#3b3a35'); ctx.strokeStyle = '#46453f'; ctx.lineWidth = 0.3; for (let i = 0; i <= 300; i += 25) { ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 300); ctx.moveTo(0, i); ctx.lineTo(300, i); ctx.stroke(); }
+    rect(HALF, HALF, ARENA_SIZE, RIVER.z2 - RIVER.z1, '#1f5d86'); for (const b of BRIDGES) rect(b.x, HALF, b.w, b.len, '#8a7455'); for (const r of RAMPS) rect(r.x, r.z, r.w, r.d, '#77736a');
+    for (const p of L.pits) { disc(p.x, p.z, p.radius, '#6e1f14'); disc(p.x, p.z, p.radius * 0.8, '#d2491f'); }
+    for (const b of L.boulders) disc(b.x, b.z, b.radius, '#8c8375'); for (const b of L.trees) disc(b.x, b.z, Math.max(0.8, b.trunkRadius), '#5f8a4e');
+    v.forEach((m, i) => {
+        if (duel.health[i] <= 0) return; const T = duel.trackers[i];
+        ctx.fillStyle = COLOURS[i] + (T.state === 'VISIBLE' ? '40' : '1c'); ctx.beginPath(); ctx.moveTo(m.x, m.z); const a = Math.atan2(m.fz, m.fx); ctx.arc(m.x, m.z, 60, a - SENSES.halfCone, a + SENSES.halfCone); ctx.fill();
+        if (i === 0 && players[0] !== You) { const { solid, deadly } = feelers(L, m); for (let j = 0; j < 8; j++) { const q = m.yaw + j * Math.PI / 4, d = Math.min(solid[j], deadly[j]); ctx.strokeStyle = deadly[j] < solid[j] ? '#ff5a4a99' : '#ffffff33'; ctx.lineWidth = 0.25; ctx.beginPath(); ctx.moveTo(m.x, m.z); ctx.lineTo(m.x + Math.sin(q) * d, m.z + Math.cos(q) * d); ctx.stroke(); } }
+        if (T.known && T.state !== 'VISIBLE') { ctx.strokeStyle = COLOURS[i]; ctx.lineWidth = 0.4; ctx.setLineDash([1.2, 0.8]); ctx.beginPath(); ctx.arc(T.x.p, T.z.p, 3, 0, 7); ctx.stroke(); ctx.setLineDash([]); }
+    });
+    v.forEach((m, i) => {
+        ctx.save(); ctx.translate(m.x, m.z); ctx.rotate(-m.yaw); const s = m.spec, up = 1 + Math.max(0, m.y) * 0.08; ctx.scale(up, up); ctx.globalAlpha = duel.health[i] > 0 ? 1 : 0.3;
+        rect(0, 0, s.bodyW, s.bodyL, COLOURS[i]); rect(0, s.bodyL * 0.17, s.bodyW * 0.8, s.bodyL * 0.16, '#16181d'); ctx.restore();
+        if (duel.health[i] > 0) { const w = 6; rect(m.x, m.z + 5, w + 0.4, 1.1, '#000a'); ctx.fillStyle = duel.health[i] > 0.6 ? '#2ecc71' : duel.health[i] > 0.3 ? '#f39c12' : '#e74c3c'; ctx.fillRect(m.x + w / 2 - w * duel.health[i], m.z + 4.65, w * duel.health[i], 0.7); }
+    });
+    ctx.setTransform(k, 0, 0, k, 0, 0); ctx.fillStyle = '#d9dde5'; ctx.font = '600 15px system-ui'; ctx.fillText(`${Math.max(0, 120 - duel.time).toFixed(0)} s left`, 14, 26);
+}
+
+let last = performance.now(), drawn = 0;
+function frame(t) {
+    requestAnimationFrame(frame); const dt = Math.min(0.1, (t - last) / 1000); last = t; if (!duel?.views || busy) return;
+    if (!paused) {
+        if (over > 0) { over -= dt; if (over <= 0) { start(false); return; } }
+        else { owed += dt * Number($('speed').value); while (owed >= 0.1 && !over) { owed -= 0.1; step(); } }
+    }
+    draw(dt); if (t - drawn > 150) { drawn = t; panel(); }
+}
+await start(true); requestAnimationFrame(frame); window.arena = () => ({ duel, players, score, log });
+</script></body></html>

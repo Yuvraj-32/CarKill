@@ -12,6 +12,7 @@ const SNAP_DISTANCE = 1.5;      // m of error above which we stop being gentle
 const TELEPORT = 12;            // m of error that is shown as a jump instead of a glide
 const BLEND_POS = 0.2, BLEND_VEL = 0.35;
 const FADE_PER_SEC = 9;         // how fast the visual offset disappears
+const MAX_GLIDE = 14;                   // m/s, the fastest a picture may slide towards the truth
 const MAX_STEPS = 6;            // per frame, so a stalled tab can't freeze itself
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
@@ -81,7 +82,10 @@ export class ClientSim {
             }
         }
         const keep = Math.exp(-FADE_PER_SEC * seconds);
-        for (const v of this.views.values()) { v.offP = v.offP.map(x => x * keep); v.offQ = nlerp(IDENTITY, v.offQ, keep); }
+        for (const v of this.views.values()) {
+            const far = Math.hypot(...v.offP), left = Math.max(keep, far > 0 ? 1 - MAX_GLIDE * seconds / far : 0);     // a big correction glides instead of jumping
+            v.offP = v.offP.map(x => x * left); v.offQ = nlerp(IDENTITY, v.offQ, keep);
+        }
         return impacts;
     }
 

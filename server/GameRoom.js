@@ -8,7 +8,9 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
 import { buildLayout, findSpawn, openHeading, RIVER, HALF } from '../shared/layout.mjs';
 import { MAP_IDS, validMap } from '../shared/maps.mjs';
-import { VEHICLES, vehicleSpec, validVehicle, ramWeight } from '../shared/vehicles.mjs';
+import { VEHICLES, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
+import { CRASH, crashDamage } from '../shared/crash.mjs';
+import { Crew } from './bots/crew.mjs';
 
 await RAPIER.init();
 
@@ -20,8 +22,6 @@ const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 
 export const RULES = {
     matchSeconds: 10 * 60,
     spawnProtectionMs: 2000,
-    hitCooldownMs: 300,       // per pair of cars
-    minHitSpeed: 3,           // m/s closing speed below which a bump is harmless
     coinLifetimeMs: 30000,
     coinPickupRange: 3,       // metres
     killReward: 5,
@@ -31,7 +31,10 @@ export const RULES = {
 };
 
 export class GameRoom {
-    constructor() {
+    /** bots: how many computer drivers join as soon as a person plays. */
+    constructor({ bots = 0, school = null } = {}) {
+        this.school = school;           // bots/school.mjs: learning from people, or null
+        this.crew = new Crew(this, bots, school);
         this.players = new Map();       // socket id → player
         this.coins = new Map();         // coin id → { id, x, z, value, expiresAt }
         this._coinCounter = 0;
@@ -44,6 +47,8 @@ export class GameRoom {
     // ---- Messages ----------------------------------------------------------
 
     _say(event, data, to = null) { this._outbox.push({ event, data, to }); }
+    /** Players who are not bots. */
+    get people() { let n = 0; for (const p of this.players.values()) if (!p.bot) n++; return n; }
     drainMessages() { const m = this._outbox; this._outbox = []; return m; }
 
     // ---- Map / rounds ------------------------------------------------------
@@ -58,6 +63,7 @@ export class GameRoom {
         this.matchState = 'playing';    // 'playing' | 'celebrating'
         this.coins.clear();
         this._hitCooldowns = new Map();
+        this.crew.lose(null);
     }
 
     /** Change which map a player wants next (null = any). */
@@ -111,7 +117,7 @@ export class GameRoom {
     // ---- Players -----------------------------------------------------------
 
     /** `map`: the arena they picked. An empty room switches to it at once; otherwise it is a vote. */
-    addPlayer(id, name, vehicleType, map = null) {
+    addPlayer(id, name, vehicleType, map = null, bot = false) {
         this.removePlayer(id);
         const vote = validMap(map);
         if (!this.players.size && (vote || this.matchState !== 'playing')) this._newMap(vote);
@@ -119,10 +125,11 @@ export class GameRoom {
         const p = {
             id, name, vehicleType: type, color: pickOne(COLORS),
             health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
-            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote
+            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot
         };
         this.players.set(id, p);
         this._spawn(p);
+        if (!bot) this.crew.fill();
         return p;
     }
 
@@ -132,6 +139,9 @@ export class GameRoom {
         this.players.delete(id);
         this.physics.removeCar(id);
         for (const key of this._hitCooldowns.keys()) if (key.includes(id)) this._hitCooldowns.delete(key);
+        this.crew.forget(id);
+        if (!p.bot) this.school?.leave(id);
+        if (!p.bot && !this.people) this.crew.dismiss();        // nobody left to play with
         return p;
     }
 
@@ -180,6 +190,13 @@ export class GameRoom {
     step() {
         this.tick++;
         for (const p of this.players.values()) {
+            if (p.bot) {
+                const input = this.crew.input(p);
+                p.throttle = input.throttle; p.steer = input.steer; p.hand = input.hand;
+                this.physics.setInput(p.id, input);
+                continue;
+            }
+            this.school?.watch(this, p);
             const next = p.queue.shift();
             if (next) { p.lastSeq = next.seq; p.idleTicks = 0; }
             else if (++p.idleTicks < RULES.coastAfterTicks) continue;       // late packet: keep the last input
@@ -193,29 +210,28 @@ export class GameRoom {
         if (this.tick % 6 === 0) this._collectCoins();
     }
 
-    _resolveHit({ a, b, speedA, speedB, closing }) {
-        if (this.matchState !== 'playing' || closing < RULES.minHitSpeed) return;
-        const p1 = this.players.get(a), p2 = this.players.get(b), now = Date.now();
+    /** Two cars met: shared/crash.mjs says who is hurt and how much. */
+    _resolveHit(hit) {
+        if (this.matchState !== 'playing' || hit.closing < CRASH.minHitSpeed) return;
+        const { a, b, at } = hit, p1 = this.players.get(a), p2 = this.players.get(b), now = Date.now();
         if (!p1 || !p2 || p1.health <= 0 || p2.health <= 0) return;
         if (now < p1.invulnerableUntil || now < p2.invulnerableUntil) return;
 
         const key = a < b ? `${a}|${b}` : `${b}|${a}`;
-        if (now - (this._hitCooldowns.get(key) || 0) < RULES.hitCooldownMs) return;
+        if (now - (this._hitCooldowns.get(key) || 0) < CRASH.cooldownMs) return;
         this._hitCooldowns.set(key, now);
 
-        // The one driving into the other is the attacker; heavier rams hurt more.
-        const [attacker, victim] = speedA >= speedB ? [p1, p2] : [p2, p1];
-        const weight = ramWeight(vehicleSpec(attacker.vehicleType), vehicleSpec(victim.vehicleType));
-        const force = Math.min(closing * 1.2, 50) * weight;
-        const damage = Math.max(force * 0.4, 10);
-        victim.health = Math.max(0, victim.health - damage);
+        const { type, aHits, toA, toB, force } = crashDamage(hit, vehicleSpec(p1.vehicleType), vehicleSpec(p2.vehicleType));
+        p1.health = Math.max(0, p1.health - toA); p2.health = Math.max(0, p2.health - toB);
+        const [attacker, victim, damage, attackerDamage] = aHits ? [p1, p2, toB, toA] : [p2, p1, toA, toB];
+        this._say('hit', { attackerId: attacker.id, victimId: victim.id, type, damage: r2(damage), attackerDamage: r2(attackerDamage),
+                           force: r2(force), at: [r2(at.x), r2(at.y), r2(at.z)] });
 
-        const pa = this.physics.getState(attacker.id).p, pv = this.physics.getState(victim.id).p;
-        this._say('hit', { attackerId: attacker.id, victimId: victim.id, damage: r2(damage), force: r2(force),
-                           at: [r2((pa[0] + pv[0]) / 2), r2((pa[1] + pv[1]) / 2 + 0.6), r2((pa[2] + pv[2]) / 2)] });
-        if (victim.health > 0) return;
-        attacker.kills++; attacker.coins += RULES.killReward;
-        this._die(victim, attacker.id, attacker.name);
+        this.crew.hit(attacker, victim, type, damage, attackerDamage);
+
+        const dead = [[attacker, victim], [victim, attacker]].filter(([, to]) => to.health <= 0);   // a head-on can wreck both, and then both score
+        for (const [from] of dead) { from.kills++; from.coins += RULES.killReward; }
+        for (const [from, to] of dead) this._die(to, from.id, from.name);
     }
 
     _hazardDeath({ id, type }) {
@@ -228,6 +244,7 @@ export class GameRoom {
 
     _die(victim, killerId, killerName, hazard = null) {
         victim.deaths++;
+        this.crew.died(victim.id, killerId); this.crew.lose(victim.id);
         const { p } = this.physics.getState(victim.id);
         this.physics.setEnabled(victim.id, false);
         this._say('playerDied', { killerId, killerName, victimId: victim.id, victimName: victim.name, hazard, at: p.map(r2) });

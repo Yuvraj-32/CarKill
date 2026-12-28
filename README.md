@@ -13,7 +13,14 @@
   in the rain, with slightly slippery streets)
 - Pick a map on the start screen: an empty arena loads it straight away, otherwise
   it counts as your vote for the next round
+- Three kinds of crash: a head-on hurts both cars (the faster one more), a rear hit hurts the car in front
+  more, and a hit in the side hurts most. Speed and weight count too
 - Handbrake (Space, or DRIFT on a phone) for sliding around corners
+- Two adaptive bots join whoever plays: they work out how you drive and play the
+  counter to it. Key B shows what they think. `BOTS=0`, `1` or `2` sets how many
+- Locally the bots also learn from people (`LEARN=0` turns it off): no names are stored, the
+  data stays in `data/people/`. `node training/learn_from_people.mjs` trains better brains from it.
+  With `NODE_ENV=production` this is off
 - Real-time multiplayer via WebSockets
 - Leaderboard, kill feed, speedometer HUD
 - **Server-authoritative** combat, coins, and movement (cheat-resistant)
@@ -46,6 +53,13 @@ either host without code changes.
 - `server/` — runs the real simulation. `GameRoom` owns health, damage, coins,
   hazards, map votes and the round timer. Browsers only send steering, throttle
   and handbrake.
+- `server/bots/` — the bots: `senses` (what they can see), `drivers` (six rule-based
+  personalities), `reader` (recognises a style), `adaptive` (picks the counter), `crew`
+  (connects them to the game).
+- `training/` — a fast 2D copy of the game to train and test bots, never used by the
+  live server. `node training/viewer/server.mjs` shows it at http://localhost:3100,
+  `node training/tournament.mjs` lets all styles fight, `node training/train_reader.mjs`
+  retrains the reader. See `RL_PLAN.md`.
 - `client/src/` — Three.js rendering, effects, HUD, audio, mobile controls
   (`City.js` is everything special to Neon Rain). The
   own car is predicted locally, then gently corrected from server snapshots.

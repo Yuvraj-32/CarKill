@@ -152,29 +152,44 @@ export class Car {
         }
 
         const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 64;
-        const ctx = canvas.getContext('2d');
-
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
-        ctx.fillRect(8, 8, 240, 48);
-
-        ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 28px system-ui, "Segoe UI", Roboto, sans-serif';
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(name, 128, 32);
-
-        const texture = new THREE.CanvasTexture(canvas);
-        const mat = new THREE.SpriteMaterial({ map: texture, transparent: true });
+        canvas.width = 256; canvas.height = 88;
+        const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
+        const mat = new THREE.SpriteMaterial({ map, transparent: true, toneMapped: false, fog: false });
         this.nameSprite = new THREE.Sprite(mat);
-        this.nameSprite.scale.set(4, 1, 1);
-        this.nameSprite.position.set(0, LOOK[this.type].tagY, 0);
+        this.nameSprite.scale.set(4, 1.375, 1);
+        this.nameSprite.position.set(0, LOOK[this.type].tagY + 0.15, 0);
         this.group.add(this.nameSprite);
+        this._tagName = name; this._tagShown = this.health; this._tagKey = null;
+        this._updateTag(0);
+    }
+
+    /** Name and health bar. Health just lost stays white for a moment. Redrawn only when something changed. */
+    _updateTag(dt) {
+        if (!this.nameSprite) return;
+        const part = Math.max(0, Math.min(1, this.health / this.maxHealth));
+        const gone = this._tagShown / this.maxHealth - part;
+        this._tagShown = gone <= 0.004 ? this.health : Math.max(this.health, this._tagShown - (0.15 + gone * 2.5) * this.maxHealth * dt);
+        const key = `${Math.ceil(this.health)}/${this.maxHealth}/${Math.round(this._tagShown / this.maxHealth * 110)}`;
+        if (key === this._tagKey) return;
+        this._tagKey = key;
+
+        const map = this.nameSprite.material.map, ctx = map.image.getContext('2d'), wide = 232;
+        ctx.clearRect(0, 0, 256, 88);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)'; ctx.fillRect(6, 4, 244, 80);
+        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.font = 'bold 28px system-ui, "Segoe UI", Roboto, sans-serif';
+        ctx.fillText(this._tagName, 128, 27, wide);
+        ctx.fillStyle = '#3a3a3a'; ctx.fillRect(12, 50, wide, 26);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(12, 50, wide * Math.min(1, this._tagShown / this.maxHealth), 26);
+        ctx.fillStyle = part > 0.6 ? '#2ecc71' : part > 0.3 ? '#f39c12' : '#e74c3c'; ctx.fillRect(12, 50, wide * part, 26);
+        ctx.font = 'bold 21px system-ui, "Segoe UI", Roboto, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
+        const text = `${Math.ceil(this.health)} / ${this.maxHealth}`;
+        ctx.strokeText(text, 128, 64); ctx.fillStyle = '#ffffff'; ctx.fillText(text, 128, 64);
+        map.needsUpdate = true;
     }
 
     /** Undo wreck tumbling and wheel roll (respawn). */
-    resetPose() { this.chassis.rotation.set(0, 0, 0); this._spin = 0; this.speed = this.slip = 0; }
+    resetPose() { this.chassis.rotation.set(0, 0, 0); this._spin = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
 
     /**
      * Put the model exactly where the simulation has it.
@@ -188,6 +203,7 @@ export class Car {
         _vel.fromArray(pose.v).applyQuaternion(_inv.copy(g.quaternion).invert());   // velocity as the driver feels it
         this.speed = _vel.z; this.slip = Math.abs(_vel.x);
         this._spin += _vel.z * dt / this.spec.wheelR;
+        this._lean(pose, dt);
 
         let grounded = 0;
         this.wheelPivots.forEach((pivot, i) => {
@@ -200,6 +216,18 @@ export class Car {
         this.contactShadow.visible = grounded >= 2;
         if (this.beam) this.beam.visible = grounded >= 2;
         this._emitDust(grounded, dt);
+        this._updateTag(dt);
+    }
+
+    /** The body leans out of corners and dips when braking. Only for the eye: the physics stays flat. */
+    _lean(pose, dt) {
+        if (!this.chassis || dt <= 0) return;
+        const yaw = Math.atan2(2 * (pose.q[0] * pose.q[2] + pose.q[3] * pose.q[1]), 1 - 2 * (pose.q[0] ** 2 + pose.q[1] ** 2));
+        const turn = this._yaw === undefined ? 0 : Math.atan2(Math.sin(yaw - this._yaw), Math.cos(yaw - this._yaw)) / dt, push = this._pace === undefined ? 0 : (this.speed - this._pace) / dt;
+        this._yaw = yaw; this._pace = this.speed;
+        const limit = (v, m) => Math.max(-m, Math.min(m, v)), ease = 1 - Math.exp(-7 * dt), c = this.chassis.rotation;
+        c.z += (limit(turn * this.speed * 0.0021, 0.085) - c.z) * ease;
+        c.x += (limit(-push * 0.0018, 0.05) - c.x) * ease;
     }
 
     _emitDust(grounded, dt) {
@@ -211,6 +239,11 @@ export class Car {
                 w.getWorldPosition(_pos); _pos.y -= this.spec.wheelR * 0.7;
                 fx.spawnDust(_pos, null, sliding ? 80 : Math.abs(this.speed) * 1.7);
             });
+        }
+        const hurt = 1 - this.health / this.maxHealth;                  // under half health the engine smokes, more and blacker
+        if (hurt > 0.5 && this.health > 0 && Math.random() < (hurt - 0.35) * dt * 40) {
+            _pos.set(0, 1.1, this.spec.bodyL * 0.32).applyQuaternion(this.group.quaternion).add(this.group.position);
+            fx.spawnDamageSmoke(_pos, (hurt - 0.5) * 2);
         }
         if (Math.random() < 0.15 * dt * 60) this.exhaustPipes.forEach(e => { e.getWorldPosition(_pos); _pos.y += 0.15; fx.spawnExhaustSmoke(_pos, 1); });
     }

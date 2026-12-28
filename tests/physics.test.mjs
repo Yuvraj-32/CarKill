@@ -37,12 +37,15 @@ for (const [type, spec] of Object.entries(VEHICLES)) {
     test(`${type}: full lock at any speed turns without rolling over`, () => {
         const s = sim(); s.addCar('a', type, 150, 60); let minUp = 1;
         s.placeCar('a', 20, 70, Math.PI / 2); s.setInput('a', { throttle: 1, steer: 0 }); run(s, 2.2);
-        const h0 = s.getState('a'); s.setInput('a', { throttle: 1, steer: 1 });
-        run(s, 2, () => { minUp = Math.min(minUp, upY(s.getState('a'))); });
-        const h1 = s.getState('a'), a0 = Math.atan2(h0.v[0], h0.v[2]), a1 = Math.atan2(h1.v[0], h1.v[2]);
-        let turn = a1 - a0; while (turn > Math.PI) turn -= 2 * Math.PI; while (turn < -Math.PI) turn += 2 * Math.PI;
+        let turn = 0, last = null, quarter = 0, t = 0; s.setInput('a', { throttle: 1, steer: 1 });
+        run(s, 2, () => {                                   // add up small steps: it can turn further than half a circle
+            const h = s.getState('a'), dir = Math.atan2(h.v[0], h.v[2]); minUp = Math.min(minUp, upY(h)); t++;
+            if (last !== null) turn += Math.atan2(Math.sin(dir - last), Math.cos(dir - last));
+            last = dir; if (!quarter && turn > Math.PI / 2) quarter = t / TICK_RATE;
+        });
+        const h1 = s.getState('a');
         report(type, 'turn rad', turn.toFixed(2), 'minUp', minUp.toFixed(3), 'speed', flat(h1).toFixed(1));
-        assert.ok(minUp > 0.9, `rolled: ${minUp}`); assert.ok(Math.abs(turn) > 0.6, `barely turns: ${turn}`);
+        assert.ok(minUp > 0.9, `rolled: ${minUp}`); assert.ok(quarter && quarter < 1.75, `stiff: a quarter turn at speed takes ${quarter || 'over 2'} s`);
         assert.ok(turn > 0, 'steer +1 must turn left (yaw increases)');
     });
 }
@@ -189,4 +192,17 @@ test('vehicles: the supercar is the fastest, the plough hits hardest, nothing be
 test('the supercar really outruns the car', () => {
     const at = (type) => { const s = sim(); s.addCar('a', type, 8, 60, Math.PI / 2); s.placeCar('a', 8, 60, Math.PI / 2); s.setInput('a', { throttle: 1, steer: 0 }); let t = 0; while (s.getState('a').p[0] < 270 && t < 1200) { s.step(); t++; } return t / TICK_RATE; };
     const a = at('super'), b = at('car'); report('262 m:', a, b); assert.ok(a < b * 0.9, `${a} s vs ${b} s`);
+});
+
+test('after a crash: nobody climbs or rolls over, a hit in the tail spins the car, and it grips again', () => {
+    for (const [A, B] of [['car', 'car'], ['pickup', 'pickup'], ['super', 'van'], ['plough', 'buggy'], ['buggy', 'tank'], ['buggy', 'super'], ['monster', 'super'], ['van', 'buggy'], ['pickup', 'hotrod']]) for (const [how, yaw, side] of [['head-on', Math.PI, 0], ['head-on, off centre', Math.PI, 0.9], ['side', Math.PI / 2, 0], ['tail', Math.PI / 2, 1.4], ['rear', 0, 0]]) {
+        const s = sim(EMPTY); s.addCar('A', A, 150 + side, 40, 0); s.addCar('B', B, 150, 52, yaw); run(s, 0.3);
+        s.cars.get('A').body.setLinvel({ x: 0, y: 0, z: 20 }, true); if (yaw === Math.PI) s.cars.get('B').body.setLinvel({ x: 0, y: 0, z: -20 }, true);
+        let high = 0, up = 1, spin = 0, last = null; const what = `${A} into ${B}, ${how}`;
+        run(s, 2, () => { for (const id of 'AB') { const h = s.getState(id); high = Math.max(high, h.p[1]); up = Math.min(up, upY(h)); }
+            const q = s.getState('B').q, y = 2 * Math.atan2(q[1], q[3]); if (last !== null) spin += Math.atan2(Math.sin(y - last), Math.cos(y - last)); last = y; });
+        assert.ok(high < 0.6, `${what}: went up ${high.toFixed(2)} m`); assert.ok(up > 0.6, `${what}: tipped to ${up.toFixed(2)}`);
+        if (how === 'tail' && B !== 'tank') assert.ok(Math.abs(spin) > 0.4, `${what}: hardly spun (${spin.toFixed(2)} rad)`);
+        assert.equal(s.cars.get('B').knock, 0, 'full grip again');
+    }
 });

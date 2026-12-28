@@ -24,11 +24,11 @@ export const VEHICLES = {
               bodyW: 2.3, bodyH: 1.0,  bodyL: 5.0, cabinH: 0.65, wheelR: 0.52, wheelW: 0.30, comY: 0.55, stiffness: 34, travel: 0.32 },
     fire:   { name: 'FIRE ENGINE', about: 'Heavy, long, still quite quick', maxHealth: 210, price: 30, mass: 3400, maxSpeed: 34, accel: 10.5, brake: 19, grip: 1.36, ram: 1.05,
               bodyW: 2.2, bodyH: 0.95, bodyL: 6.0, cabinH: 0.6,  wheelR: 0.56, wheelW: 0.32, comY: 0.54, stiffness: 38, travel: 0.28 },
-    tank:   { name: 'TANK', about: 'A rolling fortress', maxHealth: 280, price: 50, mass: 4500, maxSpeed: 27, accel: 9, brake: 18, grip: 1.40,
+    tank:   { name: 'TANK', about: 'A rolling fortress', maxHealth: 280, price: 50, mass: 4500, maxSpeed: 27, accel: 9, brake: 18, grip: 1.40, tail: 0.6,
               bodyW: 2.8, bodyH: 0.85, bodyL: 5.5, cabinH: 0.5,  wheelR: 0.55, wheelW: 0.42, comY: 0.50, stiffness: 46, travel: 0.24 },
     plough: { name: 'SNOW PLOUGH', about: 'Nothing hits harder', maxHealth: 230, price: 55, mass: 5400, maxSpeed: 28, accel: 9.5, brake: 18, grip: 1.40, ram: 1.35, nose: 0.95,
               bodyW: 2.4, bodyH: 1.0,  bodyL: 5.4, cabinH: 0.8,  wheelR: 0.62, wheelW: 0.42, comY: 0.56, stiffness: 44, travel: 0.26 },
-    bus:    { name: 'BATTLE BUS', about: 'Very long and the hardest to kill', maxHealth: 320, price: 60, mass: 5200, maxSpeed: 27, accel: 8.8, brake: 17, grip: 1.36, ram: 1.05,
+    bus:    { name: 'BATTLE BUS', about: 'Very long and the hardest to kill', maxHealth: 320, price: 60, mass: 5200, maxSpeed: 27, accel: 8.8, brake: 17, grip: 1.36, ram: 1.05, tail: 0.5,
               bodyW: 2.4, bodyH: 1.0,  bodyL: 7.0, cabinH: 0.9,  wheelR: 0.56, wheelW: 0.34, comY: 0.58, stiffness: 42, travel: 0.26 }
 };
 export const VEHICLE_IDS = Object.keys(VEHICLES);

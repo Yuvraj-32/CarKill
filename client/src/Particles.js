@@ -108,6 +108,29 @@ export class ParticleSystem {
         for (let i = 0; i < 4 * intensity; i++) this._spawn(KINDS.dust, p.x + spread(0.7), 0.4, p.z + spread(0.7), spread(3), rnd(0.5, 2), spread(3), this.dustTint, rnd(0.5, 0.9));
     }
 
+    /**
+     * Two cars, or a car and something solid, meeting hard: sparks and bits of metal thrown
+     * the way the car was going, and a puff of dust. force: 0 … 1, vx, vz: that direction (m/s).
+     */
+    spawnCrash(p, force, vx = 0, vz = 0) {
+        for (let i = 0, n = 8 + force * 34; i < n; i++) {
+            const v = 3 + 11 * force * Math.random();
+            this._spawn(KINDS.spark, p.x + spread(0.5), p.y + spread(0.4), p.z + spread(0.5), vx * 0.35 + spread(v), 1.5 + Math.random() * v * 0.8, vz * 0.35 + spread(v), [1, rnd(0.45, 0.8), 0.2], rnd(0.25, 0.8), 0.8 + force * 0.5);
+        }
+        for (let i = 0, n = Math.round(force * 12); i < n; i++) {               // torn metal and a little glass
+            const g = Math.random() < 0.3 ? rnd(0.5, 0.8) : rnd(0.08, 0.25);
+            this._spawn(KINDS.debris, p.x + spread(0.6), p.y + 0.2, p.z + spread(0.6), vx * 0.4 + spread(9), rnd(3, 8), vz * 0.4 + spread(9), [g, g, g * 1.08], rnd(0.8, 1.6), rnd(0.35, 0.8));
+        }
+        for (let i = 0, n = 2 + force * 7; i < n; i++) this._spawn(KINDS.dust, p.x + spread(1), 0.4, p.z + spread(1), vx * 0.15 + spread(4), rnd(0.6, 2.4), vz * 0.15 + spread(4), this.dustTint, rnd(0.6, 1.2), 1 + force * 0.6);
+    }
+
+    /** A damaged engine. bad: 0 (light steam) … 1 (black smoke and embers). */
+    spawnDamageSmoke(p, bad) {
+        const g = 0.42 - bad * 0.36;
+        this._spawn(KINDS.smoke, p.x + spread(0.3), p.y, p.z + spread(0.3), spread(0.8), rnd(1.5, 3), spread(0.8), [g, g, g], rnd(0.6, 1.1), 0.3 + bad * 0.35);
+        if (bad > 0.6 && Math.random() < 0.35) this._spawn(KINDS.spark, p.x + spread(0.4), p.y, p.z + spread(0.4), spread(2), rnd(2, 4), spread(2), [1, 0.5, 0.15], rnd(0.3, 0.6), 0.8);
+    }
+
     spawnDust(p, _direction, speed) {
         if (speed < 15) return;
         const k = rnd(0.8, 1.15);

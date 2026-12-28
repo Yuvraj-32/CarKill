@@ -5,6 +5,7 @@
 import { MAPS, MAP_IDS, validMap } from '../../shared/maps.mjs';
 import { VEHICLES, VEHICLE_IDS, vehicleStats } from '../../shared/vehicles.mjs';
 
+const CRASH_NAMES = { headOn: 'HEAD-ON', rear: 'REAR HIT', side: 'SIDE HIT' };
 const MAP_KEY = 'vehikill.map', CAR_KEY = 'vehikill.car', NAME_KEY = 'vehikill.name';
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
 const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -32,6 +33,7 @@ export class HUD {
             coinCounter:     document.getElementById('coin-counter'),
             shopCoinCount:   document.getElementById('shop-coin-count'),
             shopGrid:        document.getElementById('shop-grid'),
+            crashNote:       document.getElementById('crash-note'),
             respawnBtn:      document.getElementById('respawn-btn'),
             matchTimer:      document.getElementById('match-timer'),
             winnerBanner:    document.getElementById('winner-banner'),
@@ -70,6 +72,21 @@ export class HUD {
         root.style.setProperty('--theme-bg', `rgba(${panel}, 0.6)`);
         root.style.setProperty('--theme-accent', accent);
         root.style.setProperty('--theme-border', accent + '66');
+    }
+
+    // ---- What the bots think (key B) ----
+
+    showThoughts(list) {
+        const box = document.getElementById('bot-thoughts');
+        box.hidden = !list;
+        if (!list) return;
+        const line = (text, cls = '') => { const d = document.createElement('div'); d.className = cls; d.textContent = text; return d; };     // names come from players: text only
+        box.replaceChildren(line('WHAT THE BOTS THINK · B to close', 'bt-head'), ...list.flatMap(b => [
+            line(`${b.name}: ${b.mode}`, 'bt-name'),
+            line(b.target ? `${b.state === 'VISIBLE' ? 'sees' : b.state === 'HIT' ? 'was hit by' : 'remembers'} ${b.target}` : 'looking for someone'),
+            line(b.target ? (b.seen < 6 ? `still watching (${b.seen} s)` : `reads ${b.style}, ${b.sure} % sure${b.against === 'Unclear' && b.style !== 'Unclear' ? ' (not enough)' : ''}`) : ''),
+            line(`plays ${b.playing}`, 'bt-play'),
+            ...(b.learned ? [line(`from ${b.learned.clashes} clashes with people: ${b.learned.style} works best (${b.learned.points > 0 ? '+' : ''}${b.learned.points})`)] : [])]));
     }
 
     // ---- Health ----
@@ -220,6 +237,14 @@ export class HUD {
             '<span class="kf-victim">' + this._escapeHtml(victimName) + '</span>',
             'kf-kill'
         );
+    }
+
+    /** "SIDE HIT −28": what kind of crash it was, damage dealt (gold) and taken (red). */
+    showCrash(type, dealt, taken) {
+        const el = this.els.crashNote, part = (n, cls) => (n ? ` <b class="${cls}">−${Math.round(n)}</b>` : '');
+        el.innerHTML = CRASH_NAMES[type] + part(dealt, 'cn-dealt') + part(taken, 'cn-taken');
+        el.classList.remove('show'); void el.offsetWidth;       // restart the animation
+        el.classList.add('show');
     }
 
     addSystemMessage(text, type) {
@@ -374,9 +399,9 @@ export class HUD {
     _saveMap(id) { remember(MAP_KEY, id); }
 
     /** Tell people that a game is on: they join it, and their pick is a vote. */
-    showArena({ players, theme }) {
-        if (!players || !MAPS[theme]) return;
-        this.els.arenaNote.textContent = `${players} playing in ${MAPS[theme].name} now — your pick is a vote for the next round`;
+    showArena({ players, theme, learning }) {
+        const note = learning ? 'The bots learn from how people drive here. No names are saved.' : '';
+        this.els.arenaNote.textContent = !players || !MAPS[theme] ? note : `${players} playing in ${MAPS[theme].name} now — your pick is a vote for the next round. ${note}`;
     }
 
     setupMenuHandlers(onPlay) {

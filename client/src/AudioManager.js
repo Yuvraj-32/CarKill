@@ -159,9 +159,19 @@ export class AudioManager {
         osc.stop(now + 0.3);
     }
 
-    playCrash() {
+    /** force: 0 (a scrape) … 1 (full speed): louder, longer and deeper, with ringing metal. */
+    playCrash(force = 0.5) {
         if (!this.ctx) return;
-        this._playNoiseBurst(0.2, 500, 0.4);
+        this._playNoiseBurst(0.12 + force * 0.35, 500 + force * 1500, 0.2 + force * 0.6);
+        const now = this.ctx.currentTime, note = (type, from, to, length, volume) => {
+            const osc = this.ctx.createOscillator(), gain = this.ctx.createGain();
+            osc.type = type; osc.connect(gain); gain.connect(this.sfxGain);
+            osc.frequency.setValueAtTime(from, now); osc.frequency.exponentialRampToValueAtTime(to, now + length);
+            gain.gain.setValueAtTime(volume, now); gain.gain.exponentialRampToValueAtTime(0.001, now + length);
+            osc.start(now); osc.stop(now + length);
+        };
+        note('sine', 110, 38, 0.15 + force * 0.2, 0.25 + force * 0.55);                          // thump
+        if (force > 0.3) for (const f of [410, 633, 1187]) note('triangle', f * (0.92 + Math.random() * 0.16), f * 0.8, 0.18 + force * 0.3, 0.05 * force);
     }
 
     playExplosion() {

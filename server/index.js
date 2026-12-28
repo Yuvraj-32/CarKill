@@ -8,6 +8,7 @@ import express from 'express';
 import compression from 'compression';
 import { Server } from 'socket.io';
 import { GameRoom, TICK_RATE } from './GameRoom.js';
+import { School } from './bots/school.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -21,10 +22,14 @@ app.use('/vendor/rapier', express.static(path.join(ROOT, 'node_modules', '@dimfo
 app.use('/shared', express.static(path.join(ROOT, 'shared')));
 
 const io = new Server(server, { cors: { origin: '*' } });
-const room = new GameRoom();
+// Bots learn from people in the local game only; LEARN=1 / LEARN=0 decides otherwise.
+const learn = process.env.LEARN ? process.env.LEARN === '1' : process.env.NODE_ENV !== 'production';
+const school = learn ? new School(path.join(ROOT, 'data', 'people')) : null;
+if (school) console.log(`[School] ${school.lessons.count} clashes learned from, ${school.minutes} minutes of driving saved`);
+const room = new GameRoom({ school, bots: Math.max(0, Math.min(2, Number(process.env.BOTS ?? 2) || 0)) });      // BOTS=0, 1 or 2
 
 // What the start screen shows: who is playing, and where.
-app.get('/arena', (_req, res) => res.set('Cache-Control', 'no-store').json({ players: room.players.size, theme: room.map.theme }));
+app.get('/arena', (_req, res) => res.set('Cache-Control', 'no-store').json({ players: room.people, theme: room.map.theme, learning: !!school }));
 app.use(express.static(path.join(ROOT, 'client')));
 
 /** Drop an event that arrives sooner than minMs after the last accepted one. */
@@ -71,6 +76,8 @@ io.on('connection', (socket) => {
         flush();
     });
 
+    socket.on('watchBots', (on) => { if (on === true) socket.join('thoughts'); else socket.leave('thoughts'); });
+
     socket.on('disconnect', () => {
         const p = room.removePlayer(socket.id);
         if (!p) return;
@@ -93,8 +100,10 @@ setInterval(() => {
     while (owed >= STEP_MS) { owed -= STEP_MS; room.step(); send ||= room.tick % 3 === 0; }
     flush();
     if (send) io.volatile.emit('snap', room.tick, room.getSnapshot());
+    if (send && room.tick % 30 < 3 && io.sockets.adapter.rooms.has('thoughts')) io.to('thoughts').emit('thoughts', room.crew.thoughts());
 }, 1000 / TICK_RATE);
 
+if (school) setInterval(() => school.save(), 20000);
 setInterval(() => {
     const ended = room.secondPassed();
     flush();

@@ -390,6 +390,38 @@ body {
   gap: 4px;
 }
 
+#bot-thoughts {
+    position: absolute; left: 14px; top: 74px; width: 250px; padding: 10px 12px;
+    background: rgba(0, 0, 0, 0.62); border-radius: 8px; color: #ddd; font-size: 13px; line-height: 1.45; pointer-events: none;
+}
+#bot-thoughts[hidden] { display: none; }
+#bot-thoughts .bt-head { font-size: 10px; letter-spacing: 1px; color: #9aa; }
+#bot-thoughts .bt-name { margin-top: 8px; font-weight: 700; color: #fff; }
+#bot-thoughts .bt-play { color: #ffcf4d; font-weight: 700; }
+
+#crash-note {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font: italic 900 26px var(--ui-font);
+  letter-spacing: 1px;
+  white-space: nowrap;
+  color: #fff;
+  text-shadow: 0 2px 8px #000, 0 0 3px #000;
+  opacity: 0;
+  pointer-events: none;
+}
+#crash-note.show { animation: crash-note 1.3s ease-out; }
+#crash-note .cn-dealt { color: #ffcf4d; }
+#crash-note .cn-taken { color: #ff6b6b; }
+@keyframes crash-note {
+  0%   { opacity: 0; transform: translate(-50%, -50%) scale(1.5); }
+  12%  { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+  70%  { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -90%) scale(1); }
+}
+
 .kf-entry {
   background: rgba(0, 0, 0, 0.5);
   border-radius: 6px;

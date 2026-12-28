@@ -1,7 +1,7 @@
 // ============================================================================
 // Network.js — Socket.io wrapper. All positions are metres, same as the scene.
 // ============================================================================
-const EVENTS = ['init', 'playerJoined', 'playerLeft', 'playerRespawned', 'playerDied', 'hit', 'snap', 'leaderboard',
+const EVENTS = ['thoughts', 'init', 'playerJoined', 'playerLeft', 'playerRespawned', 'playerDied', 'hit', 'snap', 'leaderboard',
     'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes'];
 
 export class Network {
@@ -23,6 +23,7 @@ export class Network {
 
     get id() { return this.socket?.id ?? null; }
     sendInputs(first, inputs) { if (this.socket?.connected) this.socket.emit('input', first, inputs); }
+    watchBots(on) { this.socket?.emit('watchBots', on); }
     vote(map) { this.socket?.emit('vote', map); }
     requestRespawn(vehicleType) { this.socket?.emit('requestRespawn', { vehicleType }); }
     disconnect() { this.socket?.disconnect(); }

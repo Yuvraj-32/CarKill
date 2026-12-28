@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { GameRoom, RULES } from '../server/GameRoom.js';
 import { ClientSim, unpackCar } from '../shared/prediction.mjs';
+import { VEHICLES, VEHICLE_IDS } from '../shared/vehicles.mjs';
 import { createSeededRng, HALF, RIVER } from '../shared/layout.mjs';
 
 const events = (room, name) => room.drainMessages().filter(m => m.event === name).map(m => m.data);
@@ -18,7 +19,7 @@ function network({ oneWayMs, jitterMs, seconds, seed = 1, drive }) {
     for (const id of ids) { const s = sims[id] = new ClientSim(RAPIER, room.map, id); s.physics.dispose(); s.physics = new room.physics.constructor(RAPIER, room.layout); s.views.clear(); room.describePlayers().forEach(d => s.place(d)); }
     const last = {}; // sockets are ordered: never deliver before the previous packet
     const send = (now, key, fn) => { const at = Math.max(now + oneWayMs + rng() * jitterMs, last[key] || 0); last[key] = at; wire.push({ at, fn }); };
-    const stats = { err: [], jump: 0 }, pics = {};
+    const stats = { err: [], jump: 0 }, pics = {}, speeds = {};
     let serverClock = 0;
     for (let now = 0, frame = 0; now < seconds * 1000; frame++) {
         const dt = 14 + rng() * 22; now += dt;                            // uneven 28–70 fps
@@ -29,8 +30,8 @@ function network({ oneWayMs, jitterMs, seconds, seed = 1, drive }) {
             const out = s.takeInputs(); if (out) send(now, 'c' + id, () => room.queueInputs(id, out.first, out.inputs));
             if (now > 1500) stats.err.push(s.lastError);
             for (const other of ids) { // picture must move no further than its speed allows
-                const pose = s.pose(other), k = id + other;
-                if (pics[k] && now > 1500) stats.jump = Math.max(stats.jump, Math.hypot(...pose.p.map((v, i) => v - pics[k][i])) - Math.hypot(...pose.v) * Math.min(dt / 1000, .1));
+                const pose = s.pose(other), k = id + other, fast = Math.max(Math.hypot(...pose.v), speeds[k] ?? 0); speeds[k] = Math.hypot(...pose.v);      // it may have hit something in between
+                if (pics[k] && now > 1500) stats.jump = Math.max(stats.jump, Math.hypot(...pose.p.map((v, i) => v - pics[k][i])) - fast * Math.min(dt / 1000, .1));
                 pics[k] = pose.p;
             }
         }
@@ -143,7 +144,11 @@ test('cars that join, rejoin, respawn or change vehicle mid-game can drive', () 
         assert.equal(room.players.get('C').health, 0, 'river kills'); wait(room, 200);
         room.players.get('C').coins = 60; room.respawn('C', type); assert.ok(room.players.get('C').health > 0, 'respawned'); wait(room, 30); moves(room, 'C', `respawned as ${type}`);
     }
-    room.startNewRound(); room.layout.pits.length = 0; for (const id of ['B', 'C', 'D']) moves(room, id, 'new round', 1.5);      // a rock may be in the way
+    room.startNewRound(); for (const id of ['B', 'C', 'D']) {                 // from where the game itself put them
+        const from = room.physics.getState(id).p, p = room.players.get(id);
+        for (let i = 0; i < 60; i++) { room.queueInputs(id, p.lastSeq + p.queue.length + 1, [[1, 0]]); room.step(); }
+        const at = room.physics.getState(id).p, far = Math.hypot(at[0] - from[0], at[2] - from[2]); assert.ok(far > 2.5, `new round: ${id} moved only ${far.toFixed(2)} m`);
+    }
 });
 
 test('map choice: an empty arena switches at once, a busy one counts votes', () => {
@@ -184,4 +189,56 @@ test('every vehicle starts with open road ahead', () => {
         const b = room.physics.getState('A').p, d = Math.hypot(b[0] - a[0], b[2] - a[2]);
         assert.ok(d > 8.5 && room.players.get('A').health > 0, `${type} on ${map}: ${d.toFixed(1)} m in 1.5 s`);
     }
+});
+
+/** B stands at (150, 60) and A drives into it. Returns the first 'hit' and both healths. */
+function crash({ typeA = 'car', typeB = 'car', yawB, side = 0, from = 26, moveB = 0 }) {
+    const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', typeA); room.addPlayer('B', 'B', typeB);
+    for (const p of room.players.values()) p.invulnerableUntil = 0;
+    put(room, 'B', 150, 60 + from, yawB); put(room, 'A', 150 + side, 60, 0); room.drainMessages();
+    for (let i = 1; i < 240; i++) {
+        room.queueInputs('A', i, [[1, 0]]); room.queueInputs('B', i, [[moveB, 0]]); room.step();
+        const m = room.drainMessages(), hit = m.find(e => e.event === 'hit');
+        if (hit) return { ...hit.data, died: m.filter(e => e.event === 'playerDied').map(e => e.data), a: room.players.get('A'), b: room.players.get('B') };
+    }
+    assert.fail('no crash');
+}
+
+test('crash types: head-on hurts both, side hurts more than rear, and only the car hit', () => {
+    const head = crash({ yawB: Math.PI }), rear = crash({ yawB: 0 }), side = crash({ yawB: Math.PI / 2 }), other = crash({ yawB: -Math.PI / 2 });
+    console.log('head-on', head.damage, head.attackerDamage, 'rear', rear.damage, 'side', side.damage, other.damage);
+    assert.equal(head.type, 'headOn'); assert.ok(head.damage > 0 && head.attackerDamage > head.damage * 1.5, 'the one who charged is hurt more'); assert.ok(head.a.health < 80 && head.b.health < 80);
+    assert.equal(rear.type, 'rear'); assert.equal(rear.attackerDamage, 0); assert.equal(rear.a.health, 80); assert.ok(rear.b.health < 80);
+    for (const s of [side, other]) { assert.equal(s.type, 'side'); assert.equal(s.attackerId, 'A'); assert.equal(s.a.health, 80); }
+    assert.ok(side.damage > rear.damage * 1.2 && rear.damage > (head.damage + head.attackerDamage) / 2 * 1.2, 'side > rear > head-on');
+});
+
+test('crash types hold for every vehicle, off-centre hits and slanted cars', () => {
+    for (const type of VEHICLE_IDS) for (const other of ['car', type]) {
+        const half = VEHICLES[type].bodyL * 0.3;
+        for (const side of [-half, 0, half]) for (const slant of [-0.3, 0, 0.3]) {
+            const c = crash({ typeA: other, typeB: type, yawB: Math.PI / 2 + slant, side, from: 30 });
+            assert.equal(c.type, 'side', `${other} into the side of ${type}, ${side.toFixed(1)} m off, slant ${slant}: ${c.type}`); assert.equal(c.victimId, 'B');
+        }
+        for (const side of [-0.8, 0.8]) for (const slant of [-0.3, 0.3]) {
+            assert.equal(crash({ typeA: other, typeB: type, yawB: slant, side, from: 30 }).type, 'rear', `${other} into the rear of ${type}`);
+            assert.equal(crash({ typeA: other, typeB: type, yawB: Math.PI + slant, side, from: 30 }).type, 'headOn', `${other} head-on with ${type}`);
+        }
+    }
+});
+
+test('a nose in the side is the attacker, even against a faster car', () => {
+    // B races past to the right and reaches A's nose with its side
+    const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', 'car'); room.addPlayer('B', 'B', 'super'); for (const p of room.players.values()) p.invulnerableUntil = 0;
+    put(room, 'A', 150, 60, 0); put(room, 'B', 120, 66, Math.PI / 2); room.drainMessages(); let hit;
+    for (let i = 1; i < 240 && !hit; i++) { room.queueInputs('A', i, [[room.physics.getState('B').p[0] > 133 ? 1 : 0, 0]]); room.queueInputs('B', i, [[1, 0]]); room.step(); hit = events(room, 'hit')[0]; }
+    assert.ok(hit, 'they met'); assert.equal(hit.attackerId, 'A'); assert.equal(hit.type, 'side');
+});
+
+test('a head-on can wreck both, and both score', () => {
+    const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', 'super'); room.addPlayer('B', 'B', 'super');
+    for (const p of room.players.values()) { p.invulnerableUntil = 0; p.health = 3; }
+    put(room, 'A', 150, 60, 0); put(room, 'B', 150, 86, Math.PI); room.drainMessages(); let died = [];
+    for (let i = 1; i < 240 && !died.length; i++) { for (const id of 'AB') room.queueInputs(id, i, [[1, 0]]); room.step(); died = events(room, 'playerDied'); }
+    assert.equal(died.length, 2); for (const p of room.players.values()) { assert.equal(p.kills, 1); assert.equal(p.deaths, 1); assert.equal(p.health, 0); }
 });
