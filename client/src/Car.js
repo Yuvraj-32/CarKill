@@ -4,7 +4,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import { getContactShadowMaterial } from './Graphics.js';
-import { carDamage, hasVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
+import { carDamage, hasVehicle, vehicleGeometry, vehicleMaterial, wheelBlur } from './Models.js';
 import { vehicleSpec, wheelLayout } from '../../shared/vehicles.mjs';
 
 // Where things sit on each model (metres): exhaust tips, headlight beam, name tag
@@ -57,6 +57,8 @@ export function getColor(index) {
     return COLOR_PALETTE[index % COLOR_PALETTE.length];
 }
 
+const MAX_STEP = 0.3;            // most a wheel is turned in one picture, rad: well under half the gap between two spokes
+
 export class Car {
     /** Beyond this many metres the lighter model is drawn (set by the quality level). */
     static detailDistance = 24;
@@ -75,7 +77,8 @@ export class Car {
         this.health = this.maxHealth = spec.maxHealth;
         this.speed = 0;         // m/s along the car's nose (negative = reversing)
         this.slip = 0;          // m/s sideways: tyres sliding
-        this._spin = 0;         // wheel roll angle
+        this._rate = [0, 0, 0, 0];      // how fast each wheel turns, rad/s
+        this._blur = 0;         // 0 = you can see the wheels turn, 1 = too fast to see
         this.nameSprite = null;
         this._lods = [];
 
@@ -102,9 +105,9 @@ export class Car {
     }
 
     /** A model that switches to its lighter version with distance; that version also casts the shadow. */
-    _model(name, material) {
-        const lod = new THREE.LOD(), full = new THREE.Mesh(vehicleGeometry(name), material), near = new THREE.Group();
-        const light = new THREE.Mesh(vehicleGeometry(name + '_low'), material), caster = new THREE.Mesh(light.geometry, shadowOnly);
+    _model(name, material, part) {
+        const lod = new THREE.LOD(), full = new THREE.Mesh(vehicleGeometry(name, part), material), near = new THREE.Group();
+        const light = new THREE.Mesh(vehicleGeometry(name + '_low', part), material), caster = new THREE.Mesh(light.geometry, shadowOnly);
         light.castShadow = caster.castShadow = true;
         light.receiveShadow = full.receiveShadow = true;
         near.add(full, caster);
@@ -119,11 +122,18 @@ export class Car {
 
         this.wheelPivots = [];      // FL, FR, RL, RR — same order as the physics
         this.wheels = [];
+        const name = this.model + '_wheel', still = vehicleGeometry(name, 'still');
+        this._fast = vehicleMaterial(wheelMaterial.userData.color, carDamage(spec));      // this car's own: it fades with speed
+        Object.assign(this._fast, { transparent: true, depthWrite: false, opacity: 0 });
+        this.blurs = [];
         wheelLayout(spec).forEach(({ x, z }) => {
-            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(this.model + '_wheel', wheelMaterial);
+            const pivot = new THREE.Group(), wheel = new THREE.Group(), model = this._model(name, wheelMaterial, 'turning');
             pivot.position.set(x, spec.wheelR, z);
             if (x < 0) model.rotation.y = Math.PI;      // hub caps face outwards
             wheel.add(model); pivot.add(wheel); this.group.add(pivot);
+            const blur = new THREE.Mesh(wheelBlur(name), this._fast);
+            for (const m of still ? [blur, new THREE.Mesh(still, wheelMaterial)] : [blur]) { m.rotation.y = model.rotation.y; m.receiveShadow = true; pivot.add(m); }
+            blur.visible = false; this.blurs.push(blur);
             this.wheelPivots.push(pivot); this.wheels.push(wheel);
         });
 
@@ -207,7 +217,7 @@ export class Car {
 
     /** Undo wreck tumbling, wheel roll and damage (respawn). */
     resetPose() { this.damage.uHits.value.forEach(h => h.set(0, 0, 0, 0)); this.damage.uHurt.value = 0; window.vehikill?.marks?.forget(this);
-        this.chassis.rotation.set(0, 0, 0); this._spin = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
+        this.chassis.rotation.set(0, 0, 0); this._rate.fill(0); this._blur = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
 
     /**
      * Put the model exactly where the simulation has it.
@@ -220,17 +230,25 @@ export class Car {
 
         _vel.fromArray(pose.v).applyQuaternion(_inv.copy(g.quaternion).invert());   // velocity as the driver feels it
         this.speed = _vel.z; this.slip = Math.abs(_vel.x);
-        this._spin += _vel.z * dt / this.spec.wheelR;
         this._lean(pose, dt);
 
-        let grounded = 0;
+        let grounded = 0, fastest = 0;
         this.wheelPivots.forEach((pivot, i) => {
             const w = wheel(i);
             if (w.contact) grounded++;
             pivot.position.y += (this.spec.wheelR + w.drop - pivot.position.y) * Math.min(1, dt * 30);
             if (i < 2) pivot.rotation.y = pose.steer;
-            this.wheels[i].rotation.x = this._spin;
+            // On the ground a wheel turns with the car, unless the handbrake holds it (the rear ones); in the air it spins on.
+            if (w.contact) this._rate[i] += ((i > 1 && pose.hand ? 0 : _vel.z / this.spec.wheelR) - this._rate[i]) * Math.min(1, dt * 25);
+            const step = this._rate[i] * dt;
+            fastest = Math.max(fastest, Math.abs(step));
+            this.wheels[i].rotation.x += THREE.MathUtils.clamp(step, -MAX_STEP, MAX_STEP);
         });
+        // From one picture to the next a fast wheel turns by more than the gap between two spokes, and
+        // would seem to jump about or run backwards. By then the blurred wheel has taken over.
+        this._blur += (THREE.MathUtils.smoothstep(fastest, 0.08, 0.3) - this._blur) * Math.min(1, dt * 12);
+        this._fast.opacity = this._blur * 0.94;
+        this.blurs.forEach((b, i) => { b.visible = this._blur > 0.02 && !(i > 1 && pose.hand); });
         this.contactShadow.visible = grounded >= 2;
         if (this.beam) this.beam.visible = grounded >= 2;
         this._emitDust(grounded, dt);
@@ -283,7 +301,7 @@ export class Car {
 
     destroy() {
         this.scene.remove(this.group);
-        this._skin.dispose(); window.vehikill?.marks?.forget(this);
+        this._skin.dispose(); this._fast.dispose(); window.vehikill?.marks?.forget(this);
         // Model geometry and paint are shared by all cars; only the name tag is ours.
         if (this.nameSprite) { this.nameSprite.material.map.dispose(); this.nameSprite.material.dispose(); }
     }

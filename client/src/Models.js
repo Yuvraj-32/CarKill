@@ -42,9 +42,13 @@ export const modelParts = (name) => models.get(name);
 // ----------------------------------------------------------------------------
 
 const merged = new Map();
-export function vehicleGeometry(name) {
-    if (merged.has(name)) return merged.get(name);
-    const list = modelParts(name).map(({ name: matName, material: m, geometry: src }) => {
+/** @param part 'turning' or 'still': only that half of a wheel (a brake caliper does not go round); null if there is none */
+export function vehicleGeometry(name, part = '') {
+    const key = name + part;
+    if (merged.has(key)) return merged.get(key);
+    const chosen = modelParts(name).filter(p => !part || (p.name === 'Hazard') === (part === 'still'));
+    if (!chosen.length) { merged.set(key, null); return null; }
+    const list = chosen.map(({ name: matName, material: m, geometry: src }) => {
         const g = new THREE.BufferGeometry(), n = src.attributes.position.count;
         g.setAttribute('position', src.attributes.position); g.setAttribute('normal', src.attributes.normal); g.setIndex(src.index);
         const paint = matName === 'Paint', color = new Float32Array(n * 3), surf = new Float32Array(n * 4), c = src.attributes.color;
@@ -61,14 +65,72 @@ export function vehicleGeometry(name) {
     });
     const geo = mergeGeometries(list);
     geo.userData.shared = true;
-    merged.set(name, geo);
+    merged.set(key, geo);
+    return geo;
+}
+
+/**
+ * How a wheel looks when it turns too fast to see: a smooth shell just over it, coloured with
+ * the average of what passes by at each distance from the axle. It looks the same however far
+ * the wheel has turned, so it cannot flicker or seem to run backwards.
+ */
+export function wheelBlur(name) {
+    const key = name + ' blur';
+    if (merged.has(key)) return merged.get(key);
+    const src = vehicleGeometry(name, 'turning'), P = src.attributes.position, C = src.attributes.color, S = src.attributes.surf, I = src.index;
+    let R = 0, inner = 0;
+    for (let i = 0; i < P.count; i++) { R = Math.max(R, Math.hypot(P.getY(i), P.getZ(i))); inner = Math.min(inner, P.getX(i)); }
+    // Look at the outer face straight on: what is nearest, at N × N points?
+    const N = 96, near = new Float32Array(N * N).fill(-Infinity), look = new Float32Array(N * N * 7), at = (v) => (v / R + 1) * N / 2 - .5;
+    const value = (i) => [C.getX(i), C.getY(i), C.getZ(i), S.getX(i), S.getY(i), S.getZ(i), S.getW(i)];
+    for (let t = 0; t < I.count; t += 3) {
+        const v = [I.getX(t), I.getX(t + 1), I.getX(t + 2)], u = v.map(i => at(P.getZ(i))), w = v.map(i => at(P.getY(i)));
+        const area = (u[1] - u[0]) * (w[2] - w[0]) - (u[2] - u[0]) * (w[1] - w[0]);
+        if (Math.abs(area) < 1e-6) continue;
+        const from = (l) => Math.max(0, Math.ceil(Math.min(...l))), to = (l) => Math.min(N - 1, Math.floor(Math.max(...l)));
+        let seen = null;
+        for (let y = from(w); y <= to(w); y++) for (let x = from(u); x <= to(u); x++) {
+            const b = ((x - u[0]) * (w[2] - w[0]) - (u[2] - u[0]) * (y - w[0])) / area, c = ((u[1] - u[0]) * (y - w[0]) - (x - u[0]) * (w[1] - w[0])) / area, a = 1 - b - c;
+            if (a < 0 || b < 0 || c < 0) continue;
+            const depth = a * P.getX(v[0]) + b * P.getX(v[1]) + c * P.getX(v[2]), k = y * N + x;
+            if (depth <= near[k]) continue;
+            near[k] = depth; seen ??= v.map(value);
+            for (let j = 0; j < 7; j++) look[k * 7 + j] = a * seen[0][j] + b * seen[1][j] + c * seen[2][j];
+        }
+    }
+    const RINGS = 22, rings = Array.from({ length: RINGS }, (_, i) => ({ r: R * .965 * i / (RINGS - 1), x: -Infinity, n: 0, sum: new Array(7).fill(0) }));
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+        const k = y * N + x, ring = rings[Math.round(Math.hypot(x + .5 - N / 2, y + .5 - N / 2) / (N / 2) / .965 * (RINGS - 1))];
+        if (!ring || near[k] === -Infinity) continue;
+        ring.x = Math.max(ring.x, near[k]); ring.n++;
+        for (let j = 0; j < 7; j++) ring.sum[j] += look[k * 7 + j];
+    }
+    const profile = rings.filter(g => g.n).map(g => ({ r: g.r, x: g.x + .004, v: g.sum.map(s => s / g.n) }));
+    // …and round over the tread, which is what you see from behind.
+    const edge = profile.at(-1), tread = new Array(7).fill(0); let count = 0;
+    for (let i = 0; i < P.count; i++) if (Math.hypot(P.getY(i), P.getZ(i)) > R * .96) { value(i).forEach((q, j) => { tread[j] += q; }); count++; }
+    const rubber = tread.map(q => q / count);
+    for (const [x, r] of [[edge.x * .9, 1.003], [0, 1.004], [inner * .9, 1.003], [inner - .003, .96]]) profile.push({ r: R * r, x, v: rubber });
+    const M = 40, pos = [], col = [], surf = [], index = [];
+    profile.forEach((g, i) => {
+        for (let j = 0; j <= M; j++) {
+            const a = j / M * Math.PI * 2;
+            pos.push(g.x, Math.sin(a) * g.r, Math.cos(a) * g.r); col.push(g.v[0], g.v[1], g.v[2]); surf.push(g.v[3], g.v[4], g.v[5], g.v[6]);
+            if (i && j < M) { const p = (i - 1) * (M + 1) + j, q = i * (M + 1) + j; index.push(p, q + 1, q, p, p + 1, q + 1); }
+        }
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); geo.setAttribute('surf', new THREE.Float32BufferAttribute(surf, 4));
+    geo.setIndex(index); geo.computeVertexNormals(); geo.userData.shared = true;
+    merged.set(key, geo);
     return geo;
 }
 
 const paints = new Map();
 export const DENTS = 6;                 // how many blows a car shows at once
 /** Uniforms for one car's own damage: where it was hit (x, y, z on the car, strength) and how much health is gone (0 … 1). */
-export const carDamage = (spec) => ({ uHits: { value: Array.from({ length: DENTS }, () => new THREE.Vector4()) }, uHurt: { value: 0 }, uHalf: { value: new THREE.Vector2(spec.bodyW / 2, spec.bodyL / 2) } });
+// (All four zeros are needed: an empty Vector4 starts with w = 1, which here is a full-strength blow.)
+export const carDamage = (spec) => ({ uHits: { value: Array.from({ length: DENTS }, () => new THREE.Vector4(0, 0, 0, 0)) }, uHurt: { value: 0 }, uHalf: { value: new THREE.Vector2(spec.bodyW / 2, spec.bodyL / 2) } });
 const UNHURT = carDamage({ bodyW: 2, bodyL: 4 });
 
 /** One material per player colour, or one of its own for a car that can be damaged. All share one compiled shader. */
@@ -115,7 +177,7 @@ export function vehicleMaterial(color, damage = null) {
                 if (vHurt > .02) normal = normalize(normal + (vec3(grime(vLocal * 8.), grime(vLocal * 8. + 9.), grime(vLocal * 8. + 19.)) - .5) * vHurt * 1.2);`)
             .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vSurf.z * (1. - broken);');
     };
-    m.customProgramCacheKey = () => 'vehicle';
+    m.customProgramCacheKey = () => 'vehicle'; m.userData.color = color;
     if (!damage) { m.userData.shared = true; paints.set(color, m); }
     return m;
 }
