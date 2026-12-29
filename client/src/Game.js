@@ -8,12 +8,14 @@ import { Car, colorHexToIndex } from './Car.js';
 import { loadModels, loadMapModels, loadVehicle, hasVehicle } from './Models.js';
 import { Network } from './Network.js';
 import { HUD } from './HUD.js';
+import { LoadingScreen } from './LoadingScreen.js';
 import { ParticleSystem } from './Particles.js';
 import { Marks } from './Marks.js';
 import { MobileControls } from './MobileControls.js';
 import { PostFX, setRendererCaps, createStudioEnvironment } from './Graphics.js';
 import { ClientSim, unpackCar } from '../../shared/prediction.mjs';
 import { vehicleSpec, VEHICLES, VEHICLE_IDS } from '../../shared/vehicles.mjs';
+import { MAPS } from '../../shared/maps.mjs';
 
 // The physics engine is big: start fetching it while the menu is showing.
 const rapierReady = import('rapier').then(async (m) => { const R = m.default ?? m; await R.init(); return R; });
@@ -65,14 +67,30 @@ export class Game {
         this._setupInput();
         this.network = new Network();
         this._setupNetwork();
-        this.hud.showConnectionStatus('connecting', 'Connecting…');
-        this.network.connect(playerName, () => this.vehicleType, () => this.vote);
+        this.loading = new LoadingScreen(vehicleType, 'ontouchstart' in window || navigator.maxTouchPoints > 0);
+        this.network.connect(playerName, () => this.vehicleType, () => this.vote, this._getReady());
 
         this.clock = new THREE.Clock();
         this.running = true;
 
         const el = document.documentElement;
         (el.requestFullscreen || el.webkitRequestFullscreen)?.call(el)?.catch?.(() => {});
+    }
+
+    /**
+     * Load what every match needs and reach the server; only then join. A car that is in the
+     * arena while its driver still looks at the loading screen would be an easy target.
+     */
+    async _getReady() {
+        const met = new Promise(done => { this._met = done; });
+        this.loading.progress(0.35, 'Starting the engine…', 4);
+        try { await Promise.all([rapierReady, modelsReady, loadVehicle(this.vehicleType).catch(() => {})]); }
+        catch { this.loading.failed('Could not load the game.'); return new Promise(() => {}); }
+        this._loaded = true;
+        this.loading.progress(0.6, this._news ?? 'Calling the arena…', 25);
+        await met;
+        await this.loading.whenRead();
+        this.loading.progress(0.7, 'Driving into the arena…');
     }
 
     get player() { return this.cars[this.network.id]; }
@@ -148,8 +166,12 @@ export class Game {
         const net = this.network;
         const on = (event, fn) => net.on(event, (...args) => { if (this.sim && !this._loadingMap) fn(...args); else this._waiting.push(() => fn(...args)); });
 
-        net.on('status', (d) => this.hud.showConnectionStatus(d.state, d.text));
+        net.on('status', (d) => {
+            if (!this.loading.open) return this.hud.showConnectionStatus(d.state, d.text);
+            if (d.state === 'ok') { this._news = null; this._met(); this.loading.backOnline(); } else { this._news = d.text; if (this._loaded) this.loading.say(d.text); }
+        });
         net.on('init', async (d) => {
+            this.loading.progress(0.8, `Building ${MAPS[d.map.theme]?.name ?? 'the arena'}…`);
             if (this._watching) net.watchBots(true);            // after a lost connection
             this._loadingMap = true;
             [this.RAPIER] = await Promise.all([rapierReady, modelsReady, this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
@@ -164,9 +186,11 @@ export class Game {
                 this._looping = true;
                 this._updateCamera(1);
                 // Compile shaders in the background first so Play doesn't freeze the page.
+                this.loading.progress(0.95, 'Warming up the tyres…');
                 await this.gfx.prepare().catch(() => {});
                 this.clock.getDelta();
                 this._animate();
+                this.loading.close();
             }
         });
         net.on('snap', (tick, cars) => {
@@ -213,7 +237,7 @@ export class Game {
     /** Models only this map uses; one more try if the connection hiccups. */
     _fetchMap(theme) {
         return loadMapModels(theme).catch(() => loadMapModels(theme)).catch((e) => {
-            this.hud.showConnectionStatus('error', 'Could not load the map — please reload the page');
+            if (this.loading.open) this.loading.failed('Could not load the map.'); else this.hud.showConnectionStatus('error', 'Could not load the map — please reload the page');
             throw e;
         });
     }
