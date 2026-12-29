@@ -189,6 +189,7 @@ export class Game {
                 this.loading.progress(0.95, 'Warming up the tyres…');
                 await this.gfx.prepare().catch(() => {});
                 this.clock.getDelta();
+                this._protectedUntil = performance.now() + 2000;      // the server starts counting at the first input
                 this._animate();
                 this.loading.close();
             }

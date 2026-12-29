@@ -49,6 +49,7 @@ io.on('connection', (socket) => {
         if (tooSoon(socket, 'join', 1000)) return;
         const raw = typeof data?.name === 'string' ? data.name.trim() : '';
         const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', data?.vehicleType, data?.map);
+        room.waitFor(p.id);
         console.log(`[Join] ${p.name} (${p.vehicleType}) — ${room.players.size} online`);
         flush();
         socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(),

@@ -22,6 +22,7 @@ const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 
 export const RULES = {
     matchSeconds: 10 * 60,
     spawnProtectionMs: 2000,
+    loadingProtectionMs: 10000,       // at most this long for someone whose screen is still loading
     coinLifetimeMs: 30000,
     coinPickupRange: 3,       // metres
     killReward: 5,
@@ -125,13 +126,20 @@ export class GameRoom {
         const p = {
             id, name, vehicleType: type, color: pickOne(COLORS),
             health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
-            invulnerableUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot
+            invulnerableUntil: 0, loadingUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot
         };
         this.players.set(id, p);
         this._spawn(p);
         if (!bot) this.crew.fill();
         return p;
     }
+
+    /** Nobody can hurt this car until its player's screen is ready: browsers send no input before that. */
+    waitFor(id) {
+        const p = this.players.get(id);
+        if (p) p.loadingUntil = p.invulnerableUntil = Date.now() + RULES.loadingProtectionMs;
+    }
+    isLoading(p) { return Date.now() < p.loadingUntil; }
 
     removePlayer(id) {
         const p = this.players.get(id);
@@ -152,7 +160,7 @@ export class GameRoom {
         const yaw = openHeading(this.layout, x, z);
         this.physics.addCar(p.id, p.vehicleType, x, z, yaw);
         p.maxHealth = p.health = vehicleSpec(p.vehicleType).maxHealth;
-        p.invulnerableUntil = Date.now() + RULES.spawnProtectionMs;
+        p.invulnerableUntil = Math.max(Date.now() + RULES.spawnProtectionMs, p.loadingUntil);
         p.life++;                                           // lets browsers ignore states from before the teleport
         p.queue.length = 0;
         p.throttle = p.steer = p.hand = 0;
@@ -177,6 +185,7 @@ export class GameRoom {
     queueInputs(id, firstSeq, inputs) {
         const p = this.players.get(id);
         if (!p || !Number.isSafeInteger(firstSeq) || !Array.isArray(inputs) || inputs.length > 60) return;
+        if (inputs.length && this.isLoading(p)) { p.loadingUntil = 0; p.invulnerableUntil = Date.now() + RULES.spawnProtectionMs; }
         const newest = p.queue.length ? p.queue[p.queue.length - 1].seq : p.lastSeq;
         inputs.forEach((raw, i) => {
             const seq = firstSeq + i;
@@ -237,6 +246,7 @@ export class GameRoom {
     _hazardDeath({ id, type }) {
         const p = this.players.get(id);
         if (!p || p.health <= 0) return;
+        if (this.isLoading(p)) { this._spawn(p); this._say('playerRespawned', this.describe(p)); return; }     // pushed in before its driver could see anything
         if (p.kills > 0) p.kills--;
         p.health = 0;
         this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);

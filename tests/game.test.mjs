@@ -252,3 +252,25 @@ test('a head-on can wreck both, and both score', () => {
     for (let i = 1; i < 240 && !died.length; i++) { for (const id of 'AB') room.queueInputs(id, i, [[1, 0]]); room.step(); died = events(room, 'playerDied'); }
     assert.equal(died.length, 2); for (const p of room.players.values()) { assert.equal(p.kills, 1); assert.equal(p.deaths, 1); assert.equal(p.health, 0); }
 });
+
+test('nobody can hurt a player whose screen is still loading', (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: 1e6 });
+    const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', 'tank'); room.addPlayer('B', 'B', 'car'); room.waitFor('B');
+    const ram = () => {
+        put(room, 'A', 100, 60, 0); put(room, 'B', 100, 80, Math.PI / 2); room._hitCooldowns.clear(); room.drainMessages();
+        for (let i = 0; i < 180; i++) { const p = room.players.get('A'); room.queueInputs('A', p.lastSeq + p.queue.length + 1, [[1, 0]]); room.step(); }
+        return events(room, 'hit').length;
+    };
+    const B = room.players.get('B');
+    t.mock.timers.tick(5000); assert.equal(ram(), 0, 'still loading');
+    put(room, 'B', 120, RIVER.z1 + 6); room.drainMessages(); for (let i = 0; i < 200 && B.life < 2; i++) room.step();
+    assert.equal(events(room, 'playerRespawned').length, 1, 'pushed into the river: put back'); assert.equal(B.deaths, 0); assert.ok(B.health > 0);
+    assert.equal(ram(), 0, 'still loading after that');
+    room.queueInputs('B', 1, [[0, 0]]);                                     // the screen is ready
+    t.mock.timers.tick(1500); assert.equal(ram(), 0, 'normal spawn protection');
+    t.mock.timers.tick(600); assert.ok(ram() > 0, 'and then it is a target like any other');
+
+    room.addPlayer('B', 'B', 'car'); room.waitFor('B');                      // one that never gets ready
+    t.mock.timers.tick(9900); assert.equal(ram(), 0);
+    t.mock.timers.tick(200); assert.ok(ram() > 0, 'protection has a limit');
+});

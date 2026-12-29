@@ -78,7 +78,7 @@ export class Crew {
         for (const foe of players.values()) {
             if (foe === p) continue;
             const t = this._tracker(b, foe.id);
-            t.look(layout, me, foe.health > 0 ? this._view(foe) : null);
+            t.look(layout, me, foe.health > 0 && !this.room.isLoading(foe) ? this._view(foe) : null);
             const f = foeOf({ me, t });
             if (!f) continue;
             const far = f.d * (foe.bot ? 1 : BOTS.preferPeople) * (foe.id === b.target ? 0.6 : 1) * (f.visible ? 1 : 1.5);     // stay with one unless another is much closer
