@@ -19,6 +19,8 @@ export class AudioManager {
         this.nextNoteTime = 0;
     }
 
+    pause(on) { if (this.ctx) (on ? this.ctx.suspend() : this.ctx.resume()).catch(() => {}); }
+
     init() {
         if (this.ctx) {
             if (this.ctx.state === 'suspended') this.ctx.resume();

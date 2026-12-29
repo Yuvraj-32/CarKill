@@ -47,7 +47,7 @@ def plot_heatmap(margin: np.ndarray, label: np.ndarray, output_path: str) -> Non
     ax.set_yticklabels(AGENT_ORDER)
     ax.set_xlabel('Agent B (opponent)')
     ax.set_ylabel('Agent A (row)')
-    ax.set_title('Vehikill Tournament — Points Margin Heatmap\n'
+    ax.set_title('Wreckoning Tournament — Points Margin Heatmap\n'
                   '(row score − column score; red = row wins, blue = column wins)')
 
     for i in range(n):

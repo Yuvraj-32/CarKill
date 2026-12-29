@@ -1,7 +1,7 @@
 {
-  "name": "vehikill",
+  "name": "wreckoning",
   "version": "1.0.0",
-  "description": "Vehikill - Multiplayer Vehicular Combat Arena",
+  "description": "Wreckoning - Multiplayer Vehicular Combat Arena",
   "type": "module",
   "main": "server/index.js",
   "scripts": {

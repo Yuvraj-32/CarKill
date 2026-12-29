@@ -216,7 +216,7 @@ export class Car {
     }
 
     /** Undo wreck tumbling, wheel roll and damage (respawn). */
-    resetPose() { this.damage.uHits.value.forEach(h => h.set(0, 0, 0, 0)); this.damage.uHurt.value = 0; window.vehikill?.marks?.forget(this);
+    resetPose() { this.damage.uHits.value.forEach(h => h.set(0, 0, 0, 0)); this.damage.uHurt.value = 0; window.wreckoning?.marks?.forget(this);
         this.chassis.rotation.set(0, 0, 0); this._rate.fill(0); this._blur = 0; this.speed = this.slip = 0; this._yaw = this._pace = undefined; }
 
     /**
@@ -270,7 +270,7 @@ export class Car {
 
     /** Sliding tyres leave lines on the ground (not on ramps or in the river bed). */
     _skid(pose, wheel, dt) {
-        const marks = window.vehikill?.marks;
+        const marks = window.wreckoning?.marks;
         if (!marks || dt <= 0) return;
         const side = Math.min(1, (this.slip - 3) / 7), locked = pose.hand && Math.abs(this.speed) > 6 ? 0.75 : 0;      // handbrake: the rear wheels
         this.wheelPivots.forEach((pivot, i) => {
@@ -301,7 +301,7 @@ export class Car {
 
     destroy() {
         this.scene.remove(this.group);
-        this._skin.dispose(); this._fast.dispose(); window.vehikill?.marks?.forget(this);
+        this._skin.dispose(); this._fast.dispose(); window.wreckoning?.marks?.forget(this);
         // Model geometry and paint are shared by all cars; only the name tag is ours.
         if (this.nameSprite) { this.nameSprite.material.map.dispose(); this.nameSprite.material.dispose(); }
     }

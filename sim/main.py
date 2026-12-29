@@ -219,7 +219,7 @@ def main() -> None:
     screen = None
     if not args.headless:
         screen = pygame.display.set_mode((WIN_WIDTH, WIN_HEIGHT))
-        pygame.display.set_caption('Vehikill – Agent Combat Simulation')
+        pygame.display.set_caption('Wreckoning – Agent Combat Simulation')
 
     import random
     

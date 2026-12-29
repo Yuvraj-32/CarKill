@@ -1,4 +1,4 @@
-# Vehikill
+# Wreckoning
 
 🚗💥 A fast-paced 3D multiplayer vehicular combat arena built with Three.js and Socket.io.
 
@@ -42,7 +42,10 @@ Open http://localhost:3000
 ## Deployment
 - **Render**: the included `render.yaml` defines a free Node web service. It runs
   `npm install` then `node server/index.js`, and sets `PORT=10000`.
-- **Docker**: `docker build -t vehikill . && docker run -p 3000:3000 vehikill`.
+- **Docker**: `docker build -t wreckoning . && docker run -p 3000:3000 wreckoning`.
+- **Android app**: `cd mobile && npm install && npm run apk` makes `mobile/Wreckoning.apk` (needs Android Studio).
+  The game files are inside the app; matches run on the online server (`SERVER=https://…` picks another).
+  Raise `PROTOCOL` in `shared/version.mjs` when a change would break older installed apps.
 
 The server reads `process.env.PORT` and falls back to `3000`, so it works on
 either host without code changes.

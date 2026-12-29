@@ -1,5 +1,5 @@
 // ============================================================
-// index.js — Vehikill server: serves the site and runs the game loop.
+// index.js — Wreckoning server: serves the site and runs the game loop.
 // ============================================================
 import path from 'node:path';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import compression from 'compression';
 import { Server } from 'socket.io';
 import { GameRoom, TICK_RATE } from './GameRoom.js';
 import { School } from './bots/school.mjs';
+import { PROTOCOL } from '../shared/version.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -28,8 +29,8 @@ const school = learn ? new School(path.join(ROOT, 'data', 'people')) : null;
 if (school) console.log(`[School] ${school.lessons.count} clashes learned from, ${school.minutes} minutes of driving saved`);
 const room = new GameRoom({ school, bots: Math.max(0, Math.min(2, Number(process.env.BOTS ?? 2) || 0)) });      // BOTS=0, 1 or 2
 
-// What the start screen shows: who is playing, and where.
-app.get('/arena', (_req, res) => res.set('Cache-Control', 'no-store').json({ players: room.people, theme: room.map.theme, learning: !!school }));
+// What the start screen shows: who is playing, and where. The Android app asks from another address.
+app.get('/arena', (_req, res) => res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ protocol: PROTOCOL, players: room.people, theme: room.map.theme, learning: !!school }));
 app.use(express.static(path.join(ROOT, 'client')));
 
 /** Drop an event that arrives sooner than minMs after the last accepted one. */
@@ -112,4 +113,4 @@ setInterval(() => {
 }, 1000);
 
 const PORT = process.env.PORT || 3000;
-server.listen(PORT, () => console.log(`[Vehikill] Server running on port ${PORT}`));
+server.listen(PORT, () => console.log(`[Wreckoning] Server running on port ${PORT}`));

@@ -21,9 +21,9 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: npm test
       - name: Build the Docker image
-        run: docker build -t vehikill .
+        run: docker build -t wreckoning .
       - name: Run it
-        run: docker run -d --name game -p 3000:3000 vehikill
+        run: docker run -d --name game -p 3000:3000 wreckoning
       - name: Join and drive
         run: node tests/smoke.mjs http://localhost:3000
       - name: Server log

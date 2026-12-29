@@ -1,4 +1,4 @@
-"""kit.py — small modelling toolkit used by every Vehikill asset script.
+"""kit.py — small modelling toolkit used by every Wreckoning asset script.
 Geometry is written in GAME coordinates (x right-left, y up, z forward) and
 converted to Blender's axes here, so numbers match shared/vehicles.mjs."""
 import bpy, bmesh, math

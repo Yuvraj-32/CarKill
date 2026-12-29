@@ -178,7 +178,7 @@
     padding: 14px;
   }
   #menu-shade { background: linear-gradient(0deg, rgba(4, 4, 10, 0.88) 30%, transparent 62%, rgba(4, 4, 10, 0.5)); }
-  #menu-title { font-size: 28px; }
+  #menu-title { font-size: min(23px, 6.2vw); }
   #menu-subtitle { margin-top: 5px; font-size: 8px; letter-spacing: 1.2px; }
   #name-section label, #map-section > label { display: none; }
   #player-name { padding: 9px 11px; }

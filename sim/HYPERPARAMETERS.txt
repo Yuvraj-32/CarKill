@@ -1,4 +1,4 @@
-VEHIKILL AGENT SIMULATION — PERSONALITY HYPERPARAMETERS
+WRECKONING AGENT SIMULATION — PERSONALITY HYPERPARAMETERS
 ========================================================
 All values live in sim/utils.py unless noted otherwise. Units: distances in
 pixels (px), speeds in px/frame at a fixed 60 Hz timestep (DT = 1/60 s),

@@ -108,7 +108,7 @@ test('lessons: finds out what works against people, keeps a personal memory, and
 });
 
 test('school: records what a person saw and did, without saying who it was', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vehikill-')); 
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wreckoning-')); 
     try {
         const school = new School(dir); play('Berserker', 3, school);
         const files = fs.readdirSync(dir), bins = files.filter(f => f.endsWith('.bin')); assert.equal(bins.length, 1); assert.match(bins[0], /^drive-[0-9a-f]{12}\.bin$/);

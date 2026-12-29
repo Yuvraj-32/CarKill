@@ -46,7 +46,7 @@ export class Game {
         this.keys = {};
         this._sendTimer = 0; this._crashMute = 0; this._camYaw = null;
         this._waiting = [];             // server messages that arrived before we were ready
-        window.vehikill = this;         // handy in the browser console
+        window.wreckoning = this;         // handy in the browser console
 
         this._setupRenderer(container);
         this.particles = new ParticleSystem(this.scene);
@@ -346,6 +346,7 @@ export class Game {
         this._kick = Math.max(this._kick, force);
         this._crashMute = now + 350;
         this.audio?.playCrash(force);
+        if (this.mobileControls) navigator.vibrate?.(Math.round(20 + force * 90));
     }
 
     // ========================================================================

@@ -1,0 +1,19 @@
+{
+  "name": "wreckoning-android",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Wreckoning as an Android app: the web game inside a Capacitor shell",
+  "scripts": {
+    "copy": "node build.mjs",
+    "apk": "node build.mjs --apk"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.7.2",
+    "@capacitor/app": "^8.1.3",
+    "@capacitor/core": "^8.7.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.7.2"
+  }
+}

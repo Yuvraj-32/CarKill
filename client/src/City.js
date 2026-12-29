@@ -14,7 +14,7 @@ import { makeSurfaceTextures } from './Graphics.js';
 
 const NEON = [0xff2f8f, 0x19d3ff, 0x8a4dff, 0xffa02e, 0x2dffa3, 0xff4038].map(c => new THREE.Color(c));
 const AMBER = new THREE.Color(1.0, 0.62, 0.28), COLD = new THREE.Color(0.62, 0.82, 1.0);
-const SIGNS_WIDE = [['VEHIKILL', '#ff3d9a'], ['HOTEL LUX', '#27d8ff'], ['NOODLES', '#ffb02e'], ['ARCADE', '#a05cff'], ['GARAGE 24H', '#37ffa8'], ['WRECK BAR', '#ff4a3d'], ['TYRES', '#ffe14a'], ['NIGHT CLUB', '#ff5fd0']];
+const SIGNS_WIDE = [['WRECKONING', '#ff3d9a'], ['HOTEL LUX', '#27d8ff'], ['NOODLES', '#ffb02e'], ['ARCADE', '#a05cff'], ['GARAGE 24H', '#37ffa8'], ['WRECK BAR', '#ff4a3d'], ['TYRES', '#ffe14a'], ['NIGHT CLUB', '#ff5fd0']];
 const SIGNS_TALL = [['HOTEL', '#ff3d9a'], ['RAMEN', '#ffb02e'], ['TURBO', '#27d8ff'], ['CRASH', '#ff4a3d'], ['DRIFT', '#37ffa8'], ['DINER', '#ffe14a'], ['PARTS', '#a05cff'], ['MOTEL', '#ff5fd0']];
 
 const HASH = `float h1(float n) { return fract(sin(n) * 43758.5453); }
@@ -52,7 +52,7 @@ function geometryOf(name) {
 /** Scrolling LED text for kiosks and the airship. */
 function tickerTexture() {
     const c = document.createElement('canvas'); c.width = 1024; c.height = 64;
-    const g = c.getContext('2d'), text = [['VEHIKILL', '#ff4fa3'], ['RAM', '#ffb02e'], ['WRECK', '#ff5a4a'], ['DRIFT', '#3dffb0'], ['NEON RAIN', '#35dcff']];
+    const g = c.getContext('2d'), text = [['WRECKONING', '#ff4fa3'], ['RAM', '#ffb02e'], ['DRIFT', '#3dffb0'], ['NEON RAIN', '#35dcff']];
     g.fillStyle = '#000'; g.fillRect(0, 0, 1024, 64);
     g.font = '900 46px system-ui, "Segoe UI", Roboto, sans-serif'; g.textBaseline = 'middle';
     const wide = text.map(([t]) => g.measureText(t).width), gap = (1024 - wide.reduce((a, b) => a + b, 0)) / text.length;
@@ -516,7 +516,7 @@ export class City {
     update(delta, focus) {
         const t = this.u.uTime.value += delta, w = this.world;
         // Lightning: a soft double flicker, thunder follows
-        if ((this._nextBolt -= delta) < 0) { this._nextBolt = 11 + Math.random() * 16; this._bolt = 0; window.vehikill?.audio?.playThunder?.(0.5 + Math.random() * 1.6); }
+        if ((this._nextBolt -= delta) < 0) { this._nextBolt = 11 + Math.random() * 16; this._bolt = 0; window.wreckoning?.audio?.playThunder?.(0.5 + Math.random() * 1.6); }
         this._bolt += delta;
         const b = this._bolt, flash = this.u.uFlash.value = b > 1.2 ? 0 : Math.max(0, 1 - Math.abs(b - 0.08) / 0.08) * 0.5 + Math.max(0, 1 - Math.abs(b - 0.32) / 0.14) + Math.max(0, 0.35 - b * 0.35) * 0.6;
         w._sun.intensity = w.theme.sunIntensity * (1 + flash * 1.8);

@@ -6,6 +6,7 @@ import { HUD } from './HUD.js';
 import { Garage } from './Garage.js';
 import { MobileControls } from './MobileControls.js';
 import { AudioManager } from './AudioManager.js';
+import { SERVER, isOutdated, setupBackButton } from './App.js';
 
 let game = null;
 let audioManager = new AudioManager();
@@ -24,7 +25,10 @@ window.addEventListener('DOMContentLoaded', () => {
     hud.buildMapPicker();
     hud.buildVehiclePicker();
     // Who is playing right now, and where (just a hint: fine if it fails)
-    fetch('/arena').then(r => r.json()).then(a => hud.showArena(a)).catch(() => {});
+    fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (isOutdated(a)) hud.showOutdated(); else hud.showArena(a); }).catch(() => {});
+    setupBackButton(() => !!game, (text) => { hud.showConnectionStatus('ok', text); });
+    // Phone locked, or another app in front: be quiet.
+    document.addEventListener('visibilitychange', () => audioManager.pause(document.hidden));
 
     // Initialize mobile controls on the menu screen too (touch devices only)
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;

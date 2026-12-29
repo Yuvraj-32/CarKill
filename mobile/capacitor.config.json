@@ -1,0 +1,12 @@
+{
+  "appId": "com.wreckoning.game",
+  "appName": "Wreckoning",
+  "webDir": "www",
+  "backgroundColor": "#050510",
+  "zoomEnabled": false,
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "disable"
+    }
+  }
+}

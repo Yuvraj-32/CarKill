@@ -6,7 +6,7 @@ import { MAPS, MAP_IDS, validMap } from '../../shared/maps.mjs';
 import { VEHICLES, VEHICLE_IDS, vehicleStats } from '../../shared/vehicles.mjs';
 
 const CRASH_NAMES = { headOn: 'HEAD-ON', rear: 'REAR HIT', side: 'SIDE HIT' };
-const MAP_KEY = 'vehikill.map', CAR_KEY = 'vehikill.car', NAME_KEY = 'vehikill.name';
+const MAP_KEY = 'wreckoning.map', CAR_KEY = 'wreckoning.car', NAME_KEY = 'wreckoning.name';
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
 const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 /** Cheapest first */
@@ -404,10 +404,18 @@ export class HUD {
         this.els.arenaNote.textContent = !players || !MAPS[theme] ? note : `${players} playing in ${MAPS[theme].name} now — your pick is a vote for the next round. ${note}`;
     }
 
+    /** The installed app is older than the server: playing would go wrong. */
+    showOutdated() {
+        this.els.arenaNote.textContent = 'This version of the app is too old. Please install the new one to play.';
+        const play = document.getElementById('play-btn');
+        play.disabled = true; play.textContent = 'UPDATE NEEDED';
+        this._outdated = true;
+    }
+
     setupMenuHandlers(onPlay) {
         let started = false;
         const play = () => {
-            if (started) return;
+            if (started || this._outdated) return;
             started = true; remember(NAME_KEY, this.els.nameInput.value.trim());
             onPlay(this.getPlayerName(), this.selectedVehicle, this.selectedMap);
         };

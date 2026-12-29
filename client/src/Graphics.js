@@ -12,7 +12,7 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 
-const GFX_KEY = 'vehikill.gfx';   // 'auto' | 'high' | 'low'
+const GFX_KEY = 'wreckoning.gfx';   // 'auto' | 'high' | 'low'
 let _maxAniso = 4;
 
 /** Called once by Game after the renderer exists (texture anisotropy cap). */

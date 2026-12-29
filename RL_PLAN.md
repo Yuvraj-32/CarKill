@@ -1,4 +1,4 @@
-# Vehikill: learning bots for the live game
+# Wreckoning: learning bots for the live game
 
 All steps have a first version (2026-12-27). Section 12 has the PPO results. Source: `Vehikill PPT.pptx`. Written 2026-12-26.
 
