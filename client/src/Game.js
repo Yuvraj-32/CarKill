@@ -16,6 +16,8 @@ import { PostFX, setRendererCaps, createStudioEnvironment } from './Graphics.js'
 import { ClientSim, unpackCar } from '../../shared/prediction.mjs';
 import { vehicleSpec, VEHICLES, VEHICLE_IDS } from '../../shared/vehicles.mjs';
 import { MAPS } from '../../shared/maps.mjs';
+import { POWERS } from '../../shared/powers.mjs';
+import { Crates, setShield } from './Powers.js';
 
 // The physics engine is big: start fetching it while the menu is showing.
 const rapierReady = import('rapier').then(async (m) => { const R = m.default ?? m; await R.init(); return R; });
@@ -99,7 +101,6 @@ export class Game {
         const mobile = IS_MOBILE();
         const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
         r.setSize(window.innerWidth, window.innerHeight);
-        r.setPixelRatio(Math.min(window.devicePixelRatio, mobile ? 1 : 1.5));
         r.shadowMap.enabled = true;
         r.shadowMap.type = THREE.PCFShadowMap;      // honours shadow.radius
         r.toneMapping = THREE.ACESFilmicToneMapping;
@@ -155,7 +156,10 @@ export class Game {
 
     _readInput() {
         const k = this.keys, on = (a, b) => (k[a] || k[b] ? 1 : 0);
-        this.sim.setInput(on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown'), on('KeyA', 'ArrowLeft') - on('KeyD', 'ArrowRight'), on('Space', 'ShiftLeft'));
+        this._gas = on('KeyW', 'ArrowUp') - on('KeyS', 'ArrowDown');
+        this.sim.setInput(this._gas, on('KeyA', 'ArrowLeft') - on('KeyD', 'ArrowRight'), on('Space', 'ShiftLeft'));
+        if (k.KeyE && !this._powerKey && this.power && !this.isDead && !this.dying) this.network.usePower();
+        this._powerKey = k.KeyE;
     }
 
     // ========================================================================
@@ -176,7 +180,7 @@ export class Game {
             this._loadingMap = true;
             [this.RAPIER] = await Promise.all([rapierReady, modelsReady, this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
             this._loadingMap = false;
-            this._startMap(d.map);
+            this._startMap(d.map, d.crates);
             d.players.forEach(p => this._placePlayer(p));
             this.particles.clearAllCoins();
             d.coins.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value));
@@ -200,7 +204,8 @@ export class Game {
             this.sim.applySnapshot(list);
             for (const c of list) {
                 const car = this.cars[c.id];
-                if (car && this.sim.views.get(c.id)?.life === c.life) car.health = c.health;
+                if (car && this.sim.views.get(c.id)?.life === c.life) { car.health = c.health; car.shielded = c.shield; }
+                if (c.id === net.id && c.power !== this.power) this._showPower(c.power);
                 if (c.id === net.id && c.coins !== this.coins) this.hud.updateCoins(this.coins = c.coins);
             }
         });
@@ -210,6 +215,8 @@ export class Game {
         on('playerRespawned', (p) => this._placePlayer(p));
         on('playerDied', (d) => this._onPlayerDied(d));
         on('hit', (d) => this._onHit(d));
+        on('crate', (d) => this._onCrate(d));
+        on('power', (d) => this._onPower(d));
         on('thoughts', (list) => { if (this._watching) this.hud.showThoughts(list); });
         on('leaderboard', (d) => this.hud.updateLeaderboard(d, net.id));
         on('coinCollected', ({ coins }) => { this.hud.updateCoins(this.coins = coins); this.audio?.playCoin(); });
@@ -219,7 +226,7 @@ export class Game {
         on('matchEnd', (d) => {
             this.hud.showWinnerBanner(d.winnerName, d.kills, d.votes, this.vote, (map) => this.network.vote(this.vote = map));
             this._celebrated = this.cars[d.winnerId] || null;
-            loadMapModels('city').catch(() => {});          // it may be next: fetch it during the celebration
+            for (const id of ['city', 'toy']) loadMapModels(id).catch(() => {});          // one of them may be next: fetch it during the celebration
         });
         on('votes', (votes) => this.hud.updateVotes(votes));
         on('roundReset', async (d) => {
@@ -229,7 +236,7 @@ export class Game {
             this.hud.hideWinnerBanner();
             this._celebrated = null;
             this.particles.clearAllCoins();
-            this._startMap(d.map);
+            this._startMap(d.map, d.crates);
             d.players.forEach(p => this._placePlayer(p));
             this._waiting.splice(0).forEach(fn => fn());
         });
@@ -246,20 +253,23 @@ export class Game {
     /** The vehicles in use. If one fails, a stand-in is drawn and _placePlayer tries again. */
     _fetchVehicles(players) { return Promise.all([...new Set(players.map(p => p.vehicleType))].map(t => loadVehicle(t).catch(() => {}))); }
 
-    _startMap(map) {
+    _startMap(map, crates = []) {
+        this.crates?.destroy();
         this.sim?.dispose();
         this.world?.destroy();
         Object.keys(this.cars).forEach(id => { this.cars[id].destroy(); delete this.cars[id]; });
         this.sim = new ClientSim(this.RAPIER, map, this.network.id, this.sim);
         this.world = new World(this.scene, map.theme, map.seed, this.gfx.quality);
+        this.crates = crates.length ? new Crates(this.scene, this.world.layout.crates, crates) : null;
+        this._showPower(null);
         const { night, environment = 0.3 } = this.world.theme;
         Car.night = !!night;                                // headlights that light up the road
         this.scene.environment = night ? this._night ??= this.world.city.environment(this.renderer) : this._studio;
         this.scene.environmentIntensity = environment;
-        this.audio?.setRain(!!night);
-        this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28], city: [0.15, 0.17, 0.23] }[map.theme] || [0.36, 0.29, 0.21];
+        this.audio?.setRain(!!night); this.audio?.setSong(map.theme);
+        this.particles.dustTint = { wasteland: [0.42, 0.31, 0.20], toxic: [0.24, 0.25, 0.17], storm: [0.26, 0.26, 0.28], city: [0.15, 0.17, 0.23], toy: [0.62, 0.64, 0.60] }[map.theme] || [0.36, 0.29, 0.21];
         this.marks.clear();
-        this.marks.setTint({ wasteland: 0x1d1109, toxic: 0x11120b, storm: 0x0b0c0f, city: 0x020204 }[map.theme] ?? 0x14100c);
+        this.marks.setTint({ wasteland: 0x1d1109, toxic: 0x11120b, storm: 0x0b0c0f, city: 0x020204, toy: 0x14161a }[map.theme] ?? 0x14100c);
         this.gfx.setTheme(map.theme);
         this.hud.showThemeLabel(map.theme);
         this.hud.setUITheme(map.theme);
@@ -321,10 +331,39 @@ export class Game {
             this.particles.spawnCrash(at, Math.min(1, d.force / 45));
             if (mine) this._feelCrash(Math.min(1, d.force / 45));
         }
+        for (const id of d.blocked ?? []) { const c = this.cars[id]; if (c) { c.shielded = false; this.particles.spawnGlitter(c.group.position, [0.2, 0.6, 1], 40); } }
         if (!mine) return;
+        this.audio?.fight();
+        if (d.blocked?.includes(this.network.id)) { this.hud.showBlocked(); this.audio?.playPower('blocked'); return; }
         const hit = d.victimId === this.network.id, taken = hit ? d.damage : d.attackerDamage, dealt = hit ? d.attackerDamage : d.damage;
         if (taken) this.flash = 0.5;
         this.hud.showCrash(d.type, dealt, taken);
+    }
+
+    // ---- Power-ups ----
+
+    _showPower(kind) {
+        this.power = kind;
+        this.hud.setPower(!!this.crates, kind);
+        this.mobileControls?.setPower(!!this.crates, POWERS[kind]);
+    }
+
+    _onCrate({ i, power, by, got }) {
+        this.crates?.set(i, power);
+        const car = this.cars[by];
+        if (!car) return;
+        this.particles.spawnGlitter(car.group.position, new THREE.Color(POWERS[got].color).toArray(), 18);
+        if (by === this.network.id) { this.hud.showPowerGot(got); this.audio?.playPower('got'); }
+    }
+
+    _onPower({ id, kind, at }) {
+        const own = id === this.network.id, me = this.player?.group.position, p = _v.fromArray(at), far = me ? Math.hypot(p.x - me.x, p.z - me.z) : 0;
+        this.audio?.playPower(kind, own ? 1 : 0.8 * Math.max(0, 1 - far / 70));
+        if (kind === 'repair') this.particles.spawnGlitter(this.cars[id]?.group.position ?? p, [0.2, 1, 0.3], 34);
+        if (kind === 'nitro' && own) this._kick = -0.7;          // the camera falls back
+        if (kind !== 'shock') return;
+        this.particles.spawnShock(p, POWERS.shock.radius);
+        if (far < POWERS.shock.radius) { this.shake = Math.max(this.shake, own ? 0.35 : 0.8); if (this.mobileControls) navigator.vibrate?.(own ? 40 : 90); }
     }
 
     _onPlayerDied(d) {
@@ -398,6 +437,9 @@ export class Game {
             const car = this.cars[id];
             if (car === me && this.dying) continue;
             if (car.group.visible || car === me) car.applyPose(this.sim.pose(id), (i) => this.sim.physics.wheelState(id, i), delta);
+            car.sizeTag(car.group.position.distanceTo(this.camera.position));
+            setShield(car, !!car.shielded && car.health > 0);
+            if (car.group.visible && this.sim.physics.cars.get(id)?.boost > 0) this._nitro(id, car, delta);
         }
         if (me) {
             if (this.dying) this._animateWreck(me, delta);
@@ -408,10 +450,11 @@ export class Game {
         this._updateCamera(delta);
         this.particles.update(delta);
         this.marks.update(delta);
+        this.crates?.update(delta);
         this.world.update(delta, this.player?.group.position, this._camYaw ?? 0);
         if (me) {
             const alive = !this.isDead && !this.dying;
-            this.audio?.updateEngine(alive ? me.speed : 0, me.spec.maxSpeed, alive && me.slip > 5);
+            this._hear(me, alive, delta);
             this.hud.updateHealth(me.health, me.maxHealth);
             this.hud.updateSpeed(alive ? me.speed : 0);
         }
@@ -423,6 +466,23 @@ export class Game {
             if (el) el.style.opacity = this.flash;
         }
         this.gfx.render(delta);
+    }
+
+    /** Our engine and tyres, and the engines of cars around us. */
+    _hear(me, alive, delta) {
+        if (!this.audio) return;
+        const right = _v.setFromMatrixColumn(this.camera.matrixWorld, 0), here = this.camera.position, others = [];
+        for (const id in this.cars) {
+            const c = this.cars[id], far = c === me ? Infinity : c.group.position.distanceTo(here);
+            if (far < 80 && c.group.visible && c.health > 0) others.push({ id, type: c.type, ratio: Math.min(1.2, Math.abs(c.speed) / c.spec.maxSpeed), far, side: _look.copy(c.group.position).sub(here).dot(right) / Math.max(far, 6) });
+        }
+        const going = Math.sign(this._gas) === Math.sign(me.speed) || Math.abs(me.speed) < 3;        // braking is not giving gas
+        this.audio.drive(delta, { type: me.type, alive, ratio: Math.min(1.2, Math.abs(me.speed) / me.spec.maxSpeed), gas: going ? Math.min(1, Math.abs(this._gas || 0)) : 0, slip: me.slip }, others);
+    }
+
+    _nitro(id, car, delta) {
+        const v = this.sim.physics.getState(id).v, dir = _look.set(0, 0, 1).applyQuaternion(car.group.quaternion);
+        for (let n = delta * 70 + Math.random(); n > 1; n--) for (const pipe of car.exhaustPipes) this.particles.spawnNitro(pipe.getWorldPosition(_v), dir, v[0], v[2]);
     }
 
     /** Our car has just been destroyed: throw it into the air, then show the shop. */

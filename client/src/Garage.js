@@ -6,6 +6,7 @@ import * as THREE from 'three';
 import { createStudioEnvironment, getContactShadowMaterial } from './Graphics.js';
 import { loadVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
 import { getColor } from './Car.js';
+import { ToyStage } from './ToyStage.js';
 import { MAPS, MAP_IDS } from '../../shared/maps.mjs';
 import { VEHICLES, wheelLayout } from '../../shared/vehicles.mjs';
 
@@ -16,7 +17,8 @@ const MOODS = {
     wasteland: { top: [.055, .035, .11], low: [.95, .34, .085], shape: [.050, .022, .022], key: [1, .80, .58], rim: [1, .42, .12], city: 0, sun: 1, bolt: 0, fall: -.55, streak: 0, dust: [1, .50, .16] },
     toxic:     { top: [.010, .040, .022], low: [.20, .46, .075], shape: [.006, .026, .012], key: [.92, 1, .78], rim: [.42, 1, .16], city: 0, sun: .25, bolt: 0, fall: -.28, streak: 0, dust: [.50, 1, .22] },
     storm:     { top: [.020, .020, .042], low: [.20, .20, .32], shape: [.018, .018, .028], key: [.86, .90, 1], rim: [.50, .52, 1], city: 0, sun: 0, bolt: 1, fall: .8, streak: 0, dust: [.62, .62, .74] },
-    city:      { top: [.010, .006, .040], low: [.33, .055, .30], shape: [.010, .007, .026], key: [.90, .86, 1], rim: [1, .13, .48], city: 1, sun: 0, bolt: .5, fall: 13, streak: 1, dust: [.55, .66, 1] }
+    city:      { top: [.010, .006, .040], low: [.33, .055, .30], shape: [.010, .007, .026], key: [.90, .86, 1], rim: [1, .13, .48], city: 1, sun: 0, bolt: .5, fall: 13, streak: 1, dust: [.55, .66, 1] },
+    toy:       { top: [.045, .27, .80], low: [.52, .78, 1], shape: [.10, .42, .13], key: [1, .97, .90], rim: [1, .93, .78], city: 0, sun: 0, bolt: 0, fall: -.3, streak: 0, dust: [.10, .09, .04] }
 };
 const NOISE = `float h1(float n) { return fract(sin(n * 127.1) * 43758.5453); } float h2(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float n2(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f); return mix(mix(h2(i), h2(i + vec2(1, 0)), f.x), mix(h2(i + vec2(0, 1)), h2(i + vec2(1, 1)), f.x), f.y); }
@@ -36,9 +38,9 @@ export class Garage {
         this.mood = structuredClone(MOODS.storm); this.target = MOODS.storm;
         const c = (v) => ({ value: new THREE.Vector3(...v) });
         this.u = { uTime: { value: 0 }, uAspect: { value: 1 }, uHorizon: { value: 0 }, uCentre: { value: 0 }, uTop: c([0, 0, 0]), uLow: c([0, 0, 0]), uShape: c([0, 0, 0]), uDust: c([1, 1, 1]), uAccent: c([1, 1, 1]),
-                   uCity: { value: 0 }, uSun: { value: 0 }, uFlash: { value: 0 }, uPhase: { value: 0 }, uStreak: { value: 0 }, uPixels: { value: 600 } };
+                   uCity: { value: 0 }, uSun: { value: 0 }, uFlash: { value: 0 }, uPhase: { value: 0 }, uStreak: { value: 0 }, uToy: { value: 0 }, uPixels: { value: 600 } };
         this.accent = new THREE.Color(1, 1, 1);
-        this._backdrop(); this._lights(); this._floor(); this._weather();
+        this._backdrop(); this._lights(); this._floor(); this._weather(); this.toy = new ToyStage(this.scene);
         this.yaw = -.65; this.push = 0; this.drop = 1; this.dist = 0; this._bolt = 9; this._nextBolt = 3; this._cycle = 0; this._frames = 0;
 
         this._onResize = () => this._layout();
@@ -53,17 +55,18 @@ export class Garage {
     _backdrop() {
         const m = new THREE.ShaderMaterial({ uniforms: this.u, depthTest: false, depthWrite: false,
             vertexShader: 'varying vec2 vP; void main() { vP = position.xy; gl_Position = vec4(position.xy, 1., 1.); }',
-            fragmentShader: `uniform float uTime, uAspect, uHorizon, uCentre, uCity, uSun, uFlash; uniform vec3 uTop, uLow, uShape, uAccent; varying vec2 vP; ${NOISE}
+            fragmentShader: `uniform float uTime, uAspect, uHorizon, uCentre, uCity, uSun, uFlash, uToy; uniform vec3 uTop, uLow, uShape, uAccent; varying vec2 vP; ${NOISE}
                 vec3 view(vec2 p, float sharp) {                      // p: x across, y above the horizon
                     float clouds = fb(vec2(p.x * 1.3 + uTime * .012, p.y * 3.2 - uTime * .004));
-                    vec3 c = mix(uLow, uTop, pow(clamp(p.y * 1.15, 0., 1.), .55)); c *= .72 + clouds * .6;
+                    vec3 c = mix(uLow, uTop, pow(clamp(p.y * 1.15, 0., 1.), .55)); c *= mix(.72 + clouds * .6, 1., uToy);
                     c += (vec3(.55, .6, .85) * clouds * (1. - p.y * .6)) * uFlash;
                     float d = length(p - vec2(-.42, .20)); c += uSun * (vec3(1., .55, .22) * smoothstep(.125, .115, d) * 1.6 + vec3(1., .38, .10) * exp(-d * 3.4) * .55);
                     for (int i = 0; i < 3; i++) {
-                        float k = float(i), near = k / 2.; vec2 q = vec2(p.x + k * 3.7, p.y);
+                        float k = float(i), near = k / 2.; vec2 q = vec2(p.x + k * 3.7, p.y); q.x = mix(q.x, floor(q.x * 13.) / 13., step(.5, uToy));
                         float hill = (.34 - near * .17) * (.35 + fb(vec2(q.x * (1.7 + k * .9), k * 9.)) * 1.15) ;
                         float w = 11. + k * 5., id = floor(q.x * w), h = (.50 - near * .26) * (.28 + .95 * pow(h1(id + k * 57.), 1.5)), fx = fract(q.x * w);
                         h *= mix(1., .82, step(.5, h1(id + 9.)) * step(.62, abs(fx - .5) * 2.));                 // stepped tops
+                        hill = mix(hill, floor(hill * .62 * 26.) / 26., step(.5, uToy));                          // hills of bricks
                         float top = mix(hill, h, uCity), in_ = smoothstep(.003, -.003, p.y - top);
                         vec3 s = mix(uLow * .30, uShape, .35 + near * .65) + uFlash * .05;
                         vec2 g = vec2(fx * 5., p.y * (66. - k * 15.)), cell = floor(g), f = fract(g); float lit = step(.66, h2(cell + id * 13. + k * 71.)) * step(.22, f.x) * step(f.x, .80) * step(.25, f.y) * step(f.y, .78) * step(.35, g.x) * step(g.x, 4.65);
@@ -91,9 +94,9 @@ export class Garage {
         // A big neon ring behind the car, and its mirror image
         const ring = new THREE.ShaderMaterial({ uniforms: this.u, transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending,
             vertexShader: 'varying vec2 vP; void main() { vP = position.xy; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-            fragmentShader: `uniform float uTime; uniform vec3 uAccent; varying vec2 vP; void main() { float r = abs(length(vP) - 3.); float a = atan(vP.y, vP.x), run = .75 + .5 * pow(.5 + .5 * sin(a - uTime * .8), 8.);
+            fragmentShader: `uniform float uTime, uToy; uniform vec3 uAccent; varying vec2 vP; void main() { float r = abs(length(vP) - 3.); float a = atan(vP.y, vP.x), run = .75 + .5 * pow(.5 + .5 * sin(a - uTime * .8), 8.);
                 float core = smoothstep(.055, .025, r), glow = exp(-r * 4.2) * .34 + exp(-r * 1.3) * .07; glow *= smoothstep(4.8, 3.8, length(vP));
-                gl_FragColor = vec4((mix(uAccent, vec3(1.), .55) * core * 1.8 + uAccent * glow) * run, 1.); ${OUT} }` });
+                gl_FragColor = vec4((mix(uAccent, vec3(1.), .55) * core * 1.8 + uAccent * glow) * run * (1. - uToy), 1.); ${OUT} }` });
         this.ring = new THREE.Group(); this.scene.add(this.ring);
         for (const s of [1, -1]) { const m2 = new THREE.Mesh(new THREE.PlaneGeometry(9.8, 9.8), ring); m2.position.set(0, s * 2.35, 0); m2.renderOrder = -5; this.ring.add(m2); }
     }
@@ -109,7 +112,20 @@ export class Garage {
     _floor() {
         const m = new THREE.ShaderMaterial({ uniforms: this.u, transparent: true, depthWrite: false,
             vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
-            fragmentShader: `uniform float uTime, uStreak; uniform vec3 uAccent; varying vec3 vW; ${NOISE}
+            fragmentShader: `uniform float uTime, uStreak, uToy; uniform vec3 uAccent, uLow; varying vec3 vW; ${NOISE}
+                // Studded plates, lit from the front left; in the middle a round turntable of coloured bricks
+                vec3 plates(vec2 p, float r, float a) {
+                    float disc = step(r, 4.6), seg = floor((a / 6.2832 + .5) * 28.);
+                    vec3 c = mix(vec3(.035, .33, .075), vec3(.085, .45, .095), step(.5, h2(floor(p / 4.) + 3.))); c = mix(c, vec3(.17, .50, .07), step(.86, h2(floor(p / 4.) + 11.)));
+                    vec3 rim = mod(seg, 4.) < 1. ? vec3(.74, .035, .03) : mod(seg, 4.) < 2. ? vec3(.92, .50, .01) : mod(seg, 4.) < 3. ? vec3(.02, .22, .66) : vec3(.86, .87, .9);
+                    c = mix(c, r > 3.9 ? rim : vec3(.62, .65, .70), disc);
+                    vec2 f = (fract(p / .5) - .5), L = normalize(vec2(-.45, .9)); float d = length(f), px = fwidth(p.y) / .5 + .01, near = (1. - smoothstep(.25, .8, px)) * (disc > .5 && abs(r - 4.25) > .3 && r > 3.8 ? 0. : 1.);
+                    float top = 1. - smoothstep(.30 - px, .30 + px, d), dark = (1. - smoothstep(.28, .40, length(f + L * .14))) * (1. - top), edge = smoothstep(.2, .3, d) * top * dot(f / max(d, .01), L);
+                    c *= 1. + near * (top * .10 + edge * .35 - dark * .45);
+                    vec2 q = abs(fract(p / 4. + .5) - .5) * 4.; c *= 1. - .35 * (1. - disc) * (1. - smoothstep(.02, .04 + fwidth(p.y), min(q.x, q.y)));
+                    c *= 1. - .5 * smoothstep(.10, .0, abs(r - 4.6)) - .25 * smoothstep(.05, .0, abs(r - 3.9));
+                    return mix(c * (1.05 + .12 * smoothstep(7., 0., r)), uLow * .9, smoothstep(16., 58., r) * .75);
+                }
                 void main() { vec2 p = vW.xz; float r = length(p), wet = smoothstep(.36, .62, fb(p * .55)), a = atan(p.y, p.x);
                     vec3 c = vec3(.012, .012, .016) + vec3(.030) * (1. - wet) * (.6 + .8 * n2(p * 14.));
                     float alpha = mix(.93, .66, wet);
@@ -118,7 +134,8 @@ export class Garage {
                     c += uAccent * (smoothstep(.05, .022, edge) * 1.7 + exp(-edge * 3.2) * .20 + ticks * .45) + uAccent * exp(-r * .34) * .07;
                     vec2 q = p * 1.6, id = floor(q); float t = uTime * 1.3 + h2(id) * 9., life = fract(t), d = length(fract(q) - .5 - (vec2(h2(id + floor(t)), h2(id.yx + floor(t))) - .5) * .6);
                     c += vec3(.35, .40, .55) * uStreak * smoothstep(.035, .0, abs(d - life * .30)) * (1. - life) * .7;       // rain rings
-                    gl_FragColor = vec4(c, alpha * smoothstep(60., 14., r)); ${OUT} }` });
+                    vec4 wetFloor = vec4(c, alpha * smoothstep(60., 14., r));
+                    gl_FragColor = uToy < .004 ? wetFloor : mix(wetFloor, vec4(plates(p, r, a), 1.), uToy); ${OUT} }` });
         const mesh = new THREE.Mesh(new THREE.CircleGeometry(60, 64).rotateX(-Math.PI / 2), m); mesh.renderOrder = 2; this.scene.add(mesh);
         this.shadow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), getContactShadowMaterial()); this.shadow.position.y = .012; this.shadow.renderOrder = 3; this.scene.add(this.shadow);
     }
@@ -201,8 +218,10 @@ export class Garage {
         for (const key in m) m[key] = Array.isArray(m[key]) ? m[key].map((v, i) => v + (T[key][i] - v) * k) : m[key] + (T[key] - m[key]) * k;
         if (this.moodId) this.accent.lerp(_c.set(MAPS[this.moodId].accent), k);
         u.uTop.value.fromArray(m.top); u.uLow.value.fromArray(m.low); u.uShape.value.fromArray(m.shape); u.uDust.value.fromArray(m.dust); u.uAccent.value.set(this.accent.r, this.accent.g, this.accent.b);
+        const toy = u.uToy.value = this.toy.update(dt, this.moodId === 'toy', this.calm); this.ring.visible = toy < .98; if (this.mirror) this.mirror.visible = toy < .98;
+        this.scene.environmentIntensity = .42 + .5 * toy;
         u.uCity.value = m.city; u.uSun.value = m.sun; u.uStreak.value = m.streak; u.uPhase.value += m.fall * dt;
-        this.key.color.setRGB(...m.key); this.rimA.color.setRGB(...m.rim); this.rimB.color.copy(this.accent);
+        this.key.color.setRGB(...m.key); this.rimA.color.setRGB(...m.rim); this.rimB.color.copy(this.accent).lerp(_c.set(0xffffff), toy); this.rimA.intensity = 3.2 - 1.9 * toy; this.rimB.intensity = 2.2 - 1.2 * toy;
         if ((this._nextBolt -= dt) < 0) { this._nextBolt = 5 + Math.random() * 8; this._bolt = 0; }
         const b = this._bolt += dt, flash = this.calm ? 0 : m.bolt * (Math.max(0, 1 - Math.abs(b - .07) / .07) * .6 + Math.max(0, 1 - Math.abs(b - .3) / .16)); u.uFlash.value = flash; this.key.intensity = 2.3 + flash * 2.5;
 
@@ -233,7 +252,7 @@ export class Garage {
     destroy() {
         this.running = false; window.removeEventListener('resize', this._onResize); this.canvas.remove();
         // three.js trips over materials that vanish while they are still compiling
-        Promise.resolve(this._busy).then(() => { this.scene.environment.dispose(); this.sky.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss(); });
+        Promise.resolve(this._busy).then(() => { this.toy.dispose(); this.scene.environment.dispose(); this.sky.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss(); });
     }
 }
 const _v = new THREE.Vector3(), _c = new THREE.Color();

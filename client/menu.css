@@ -99,6 +99,7 @@
 .map-card[data-map="toxic"]     { background: linear-gradient(100deg, #40602c, #1c3a10); }
 .map-card[data-map="storm"]     { background: linear-gradient(100deg, #55556e, #2a2a32); }
 .map-card[data-map="city"]      { background: linear-gradient(100deg, #7a1c58, #14305c); }
+.map-card[data-map="toy"]       { background: linear-gradient(100deg, #c22a2a, #1c5fb0); }
 .map-card:hover { opacity: 1; }
 .map-card.selected { opacity: 1; border-color: #fff; }
 .mc-icon { font-size: 18px; line-height: 1; }
@@ -122,6 +123,9 @@
   transition: background 0.2s, border-color 0.2s;
 }
 .vehicle-card img, .shop-card img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: contain; pointer-events: none; }
+.vehicle-card { position: relative; }
+.vehicle-card.locked img { filter: brightness(0.62) saturate(0.7); }
+.vc-lock { position: absolute; top: 4px; right: 4px; padding: 1px 5px; font-size: 9px; font-weight: 800; color: #ffd76a; background: rgba(0, 0, 0, 0.72); border-radius: 6px; }
 .vc-name { display: block; font-size: 9px; font-weight: 800; letter-spacing: 0; white-space: nowrap; }
 .vehicle-card:hover { background: rgba(40, 40, 64, 0.8); }
 .vehicle-card.selected { border-color: var(--theme-accent); background: rgba(70, 70, 100, 0.72); }
@@ -139,6 +143,8 @@
   cursor: pointer;
   animation: play-pulse 2.4s ease-in-out infinite;
 }
+#menu-screen #play-btn.updating, #play-btn.updating { font-size: 17px; letter-spacing: 0; white-space: nowrap; background: linear-gradient(90deg, #ffb52e var(--part, 0%), #8d8576 var(--part, 0%)); animation: none; }
+.get-apk { display: block; width: 100%; margin: 4px 0 8px; padding: 9px 8px; font: 800 12px var(--ui-font); color: #14100a; background: #ffd35a; border: 0; border-radius: 8px; cursor: pointer; }
 #play-btn:hover { filter: brightness(1.1); }
 #play-btn:active { transform: scale(0.98); }
 @keyframes play-pulse {
@@ -189,18 +195,20 @@
   #vi-price { margin-top: 8px; }
   .vehicle-card { flex: 0 0 84px; padding: 3px 2px 6px; }
   .vc-name { font-size: 9px; }
-  #map-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 5px; }
-  .map-card { flex-direction: column; gap: 4px; padding: 7px 0; }
+  #map-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+  .map-card { justify-content: center; gap: 7px; padding: 8px 4px; }
+  .mc-icon { font-size: 15px; }
   .mc-name { font-size: 9px; letter-spacing: 0; }
   #arena-note { margin-top: 7px; font-size: 11px; text-align: center; }
   #play-btn { height: 52px; font-size: 23px; }
 }
 @media (max-width: 768px) and (orientation: portrait) and (max-height: 660px) {
   #menu-screen { gap: 7px 10px; padding: 10px 12px; }
-  #vi-about, #vi-price { display: none; }
+  #vi-about { display: none; } #vi-price { margin-top: 5px; font-size: 10.5px; }
+  #menu-brand .sound-btns { margin-top: 6px; }
   #vi-name { font-size: 22px; margin-bottom: 5px; }
   .vehicle-card { flex-basis: 70px; }
-  .map-card { padding: 5px 0; }
+  .map-card { padding: 5px 2px; }
   .mc-icon { font-size: 14px; }
   #play-btn { height: 44px; font-size: 20px; }
 }
@@ -209,7 +217,9 @@
 @media (max-height: 500px) and (orientation: landscape) {
   #menu-screen { grid-template-columns: 178px minmax(0, 1fr) 164px; gap: 7px 10px; padding: 10px 14px; }
   #menu-title { font-size: 25px; }
-  #menu-subtitle, #name-section label, #map-section > label, #vi-price { display: none; }
+  #menu-subtitle, #name-section label, #map-section > label { display: none; }
+  #vi-price { margin-top: 6px; font-size: 10px; line-height: 1.25; }
+  #menu-brand .sound-btns { margin-top: 5px; } #menu-brand .sound-btns button { width: 32px; height: 28px; font-size: 14px; }
   #player-name { padding: 6px 10px; font-size: 14px; }
   #vi-name { font-size: 22px; }
   #vi-about { margin: 4px 0 8px; font-size: 11px; }
@@ -233,3 +243,10 @@
   #arena-note { font-size: 9px; }
   #play-btn { height: 44px; font-size: 19px; }
 }
+
+/* Bright scenery (Toy Land) behind the words */
+#vehicle-info, #menu-brand, #map-section > label, #name-section label { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9), 0 0 10px rgba(0, 0, 0, 0.75); }
+.stat-bar { box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35); background: rgba(0, 0, 0, 0.45); }
+#vehicle-info::before { content: ""; position: absolute; z-index: -1; inset: -40px -50px -40px -34px; background: radial-gradient(closest-side, rgba(4, 4, 10, 0.62), rgba(4, 4, 10, 0.4) 55%, transparent); pointer-events: none; }
+
+@media (max-height: 420px) { .get-apk { margin: 2px 0 0; padding: 3px 8px; } #menu-screen #play-btn.updating { height: 44px; } }

@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import express from 'express';
 import compression from 'compression';
 import { Server } from 'socket.io';
+import { START_VEHICLE } from '../shared/vehicles.mjs';
 import { GameRoom, TICK_RATE } from './GameRoom.js';
 import { School } from './bots/school.mjs';
-import { PROTOCOL } from '../shared/version.mjs';
+import { PROTOCOL, SHELL, APK_URL } from '../shared/version.mjs';
+import { appBundle } from './appBundle.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -29,8 +31,19 @@ const school = learn ? new School(path.join(ROOT, 'data', 'people')) : null;
 if (school) console.log(`[School] ${school.lessons.count} clashes learned from, ${school.minutes} minutes of driving saved`);
 const room = new GameRoom({ school, bots: Math.max(0, Math.min(2, Number(process.env.BOTS ?? 2) || 0)) });      // BOTS=0, 1 or 2
 
+// The Android app fetches its game files from here when they have changed.
+let bundle = null;
+try { bundle = appBundle(ROOT); } catch (e) { console.warn('[App] no updates for the app:', e.message); }
+app.get('/app/manifest.json', (_req, res) => bundle ? res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ version: bundle.version, files: bundle.list }) : res.sendStatus(404));
+app.get(/^\/app\/files\/(.+)$/, (req, res) => {
+    const f = bundle?.files.get(req.params[0]);
+    if (!f) return res.sendStatus(404);
+    res.set('Cache-Control', 'no-cache');
+    if (f.body) res.type(path.extname(req.params[0])).send(f.body); else res.sendFile(f.file);
+});
+
 // What the start screen shows: who is playing, and where. The Android app asks from another address.
-app.get('/arena', (_req, res) => res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ protocol: PROTOCOL, players: room.people, theme: room.map.theme, learning: !!school }));
+app.get('/arena', (_req, res) => res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ app: bundle?.version, shell: SHELL, apk: APK_URL, protocol: PROTOCOL, players: room.people, theme: room.map.theme, learning: !!school }));
 app.use(express.static(path.join(ROOT, 'client')));
 
 /** Drop an event that arrives sooner than minMs after the last accepted one. */
@@ -48,11 +61,11 @@ io.on('connection', (socket) => {
     socket.on('playerJoin', (data) => {
         if (tooSoon(socket, 'join', 1000)) return;
         const raw = typeof data?.name === 'string' ? data.name.trim() : '';
-        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', data?.vehicleType, data?.map);
+        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', START_VEHICLE, data?.map);
         room.waitFor(p.id);
         console.log(`[Join] ${p.name} (${p.vehicleType}) — ${room.players.size} online`);
         flush();
-        socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(),
+        socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(), crates: room.getCrates(),
                               timeLeft: room.matchTimeLeft, state: room.matchState });
         socket.broadcast.emit('playerJoined', room.describe(p));
         io.emit('leaderboard', room.getLeaderboard());
@@ -69,6 +82,12 @@ io.on('connection', (socket) => {
     socket.on('requestRespawn', (data) => {
         if (tooSoon(socket, 'respawn', 500)) return;
         room.respawn(socket.id, data?.vehicleType);
+        flush();
+    });
+
+    socket.on('usePower', () => {
+        if (tooSoon(socket, 'power', 200)) return;
+        room.usePower(socket.id);
         flush();
     });
 

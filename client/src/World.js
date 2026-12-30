@@ -1,7 +1,7 @@
 // ============================================================================
 // World.js — 3D Arena: ground, sky, walls, obstacles, trees, sand, pits,
-//            river, wooden bridges, ramps. Supports 4 themed environments
-//            (what only the city has is in City.js).
+//            river, wooden bridges, ramps. Supports 5 themed environments
+//            (what only the city has is in City.js, what only Toy Land has in Toy.js).
 // Arena: 300×300 units (maps to server's 3000×3000 ÷ 10)
 // ============================================================================
 import * as THREE from 'three';
@@ -11,6 +11,7 @@ import { ARENA_SIZE, HALF, BRIDGES, RAMPS, buildLayout, createSeededRng } from '
 import { modelParts } from './Models.js';
 import { makeSurfaceTextures, fbm, getContactShadowMaterial } from './Graphics.js';
 import { City } from './City.js';
+import { Toy } from './Toy.js';
 
 // Theme definitions
 const THEMES = {
@@ -56,6 +57,13 @@ const THEMES = {
         groundLabel: 'city',
         surface: { style: 'slabs', colorA: '#26272e', colorB: '#565962', rough: [0.16, 0.8] },
         tuftColor: 0, tuftCount: 0, pebbleColor: 0x3c3e46, pebbleCount: 260
+    },
+    toy: {                          // everything else about its looks is in Toy.js
+        skyElevation: 42, skyAzimuth: 215,
+        fogColor: 0x5fa8e8, fogDensity: 0.0013,
+        ambientColor: 0xe6f1ff, sunColor: 0xfff2dc, groundLight: 0x5c8a4c,
+        lightElevation: 44, sunIntensity: 3.5, fill: 0.6, environment: 0.24,
+        groundLabel: 'toy'
     }
 };
 
@@ -80,17 +88,22 @@ export class World {
 
         this.city = this.theme.night ? new City(this, seed) : null;
 
-        this._createMaterials();
-        this._createGround();
-        this._createSandPatches();
-        this._createWalls();
-        this._createObstacles();
-        this._createTrees();
-        this._createPits();
-        this._createRiver();
-        this._createBridges();
-        this._createRamps();
-        this._createScatter();
+        this.toy = theme === 'toy' ? new Toy(this, seed) : null;
+
+        if (this.toy) this.toy.build();
+        else {
+            this._createMaterials();
+            this._createGround();
+            this._createSandPatches();
+            this._createWalls();
+            this._createObstacles();
+            this._createTrees();
+            this._createPits();
+            this._createRiver();
+            this._createBridges();
+            this._createRamps();
+            this._createScatter();
+        }
         this._createContactShadows();
         this._createSky();
         this._setupLighting();
@@ -791,6 +804,7 @@ export class World {
         const t = this.theme;
         this.sunPosition = new THREE.Vector3().setFromSphericalCoords(1, THREE.MathUtils.degToRad(90 - t.skyElevation), THREE.MathUtils.degToRad(t.skyAzimuth));
         if (this.city) { this._add(this.city.sky(t.fogColor)); return; }
+        if (this.toy) { this._add(this.toy.sky(t.fogColor)); return; }
 
         this.sky = new Sky();
         this.sky.scale.setScalar(450000);
@@ -869,7 +883,8 @@ export class World {
             }
         }
         const t = (this._time = (this._time || 0) + delta);
-        this._lavaMat.uniforms.uTime.value = t;
+        if (this._lavaMat) this._lavaMat.uniforms.uTime.value = t;
+        this.toy?.update(delta);
         this.city?.update(delta, focus);
 
         // ---- Main water flow (scroll along X axis = river direction) ----

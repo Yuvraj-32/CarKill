@@ -3,10 +3,11 @@
 // ============================================================================
 
 import { MAPS, MAP_IDS, validMap } from '../../shared/maps.mjs';
-import { VEHICLES, VEHICLE_IDS, vehicleStats } from '../../shared/vehicles.mjs';
+import { POWERS } from '../../shared/powers.mjs';
+import { VEHICLES, VEHICLE_IDS, START_VEHICLE, vehicleStats } from '../../shared/vehicles.mjs';
 
 const CRASH_NAMES = { headOn: 'HEAD-ON', rear: 'REAR HIT', side: 'SIDE HIT' };
-const MAP_KEY = 'wreckoning.map', CAR_KEY = 'wreckoning.car', NAME_KEY = 'wreckoning.name';
+const MAP_KEY = 'wreckoning.map', NAME_KEY = 'wreckoning.name';
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
 const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
 /** Cheapest first */
@@ -241,11 +242,30 @@ export class HUD {
 
     /** "SIDE HIT −28": what kind of crash it was, damage dealt (gold) and taken (red). */
     showCrash(type, dealt, taken) {
-        const el = this.els.crashNote, part = (n, cls) => (n ? ` <b class="${cls}">−${Math.round(n)}</b>` : '');
-        el.innerHTML = CRASH_NAMES[type] + part(dealt, 'cn-dealt') + part(taken, 'cn-taken');
+        const part = (n, cls) => (n ? ` <b class="${cls}">−${Math.round(n)}</b>` : '');
+        this._note(CRASH_NAMES[type] + part(dealt, 'cn-dealt') + part(taken, 'cn-taken'));
+    }
+
+    _note(html, color = null) {
+        const el = this.els.crashNote;
+        el.innerHTML = html; el.classList.toggle('power', !!color); el.style.setProperty('--power', color);
         el.classList.remove('show'); void el.offsetWidth;       // restart the animation
         el.classList.add('show');
     }
+
+    // ---- Power-ups ----
+
+    /** The one we carry, or null. shown: whether this map has any. */
+    setPower(shown, kind) {
+        const slot = document.getElementById('power-slot'), power = POWERS[kind];
+        slot.hidden = !shown; slot.classList.remove('ready'); void slot.offsetWidth; slot.classList.toggle('ready', !!power);
+        slot.style.setProperty('--power', power?.color ?? '#888');
+        document.getElementById('power-icon').textContent = power?.icon ?? '🎁';
+        document.getElementById('power-name').textContent = power?.name ?? 'DRIVE INTO A CRATE';
+    }
+    /** Said out loud when we get one: what it does. */
+    showPowerGot(kind) { const p = POWERS[kind]; this._note(`${p.icon} ${p.name}<br><small>${p.about}</small>`, p.color); }
+    showBlocked() { this._note('🛡️ BLOCKED!', POWERS.shield.color); }
 
     addSystemMessage(text, type) {
         this._addFeedMessage(
@@ -359,7 +379,7 @@ export class HUD {
     /** Thumbnails along the bottom, facts about the chosen one, arrows. */
     buildVehiclePicker() {
         const grid = this.els.vehicleGrid;
-        grid.innerHTML = GARAGE.map(id => `<button type="button" class="vehicle-card" role="option" data-type="${id}" aria-label="${VEHICLES[id].name}">${thumb(id)}<span class="vc-name">${VEHICLES[id].name}</span></button>`).join('');
+        grid.innerHTML = GARAGE.map(id => `<button type="button" class="vehicle-card${id === START_VEHICLE ? '' : ' locked'}" role="option" data-type="${id}" aria-label="${VEHICLES[id].name}${id === START_VEHICLE ? '' : `, costs ${VEHICLES[id].price} coins`}">${thumb(id)}${id === START_VEHICLE ? '' : `<span class="vc-lock">🔒 ${VEHICLES[id].price}</span>`}<span class="vc-name">${VEHICLES[id].name}</span></button>`).join('');
         const cards = grid.querySelectorAll('.vehicle-card'), $ = (id) => document.getElementById(id);
         const choose = (id) => {
             const v = VEHICLES[id], s = vehicleStats(id); this.selectedVehicle = id;
@@ -367,19 +387,17 @@ export class HUD {
                 if (on) grid.scrollTo({ left: c.offsetLeft - (grid.clientWidth - c.offsetWidth) / 2, behavior: 'smooth' }); });
             $('vi-name').textContent = v.name; $('vi-about').textContent = v.about;
             $('vi-stats').innerHTML = bar('SPEED', s.speed, 'spd') + bar('LAUNCH', s.launch, 'acc') + bar('HEALTH', s.health, 'hp') + bar('RAM', s.ram, 'ram');
-            $('vi-price').textContent = v.price ? `Free to start · 🪙 ${v.price} after a wreck` : 'Always free';
+            $('vi-price').textContent = id === START_VEHICLE ? '✓ Everyone starts in this one' : `🔒 Buy it for 🪙 ${v.price} after a wreck. You start in the ${VEHICLES[START_VEHICLE].name}.`;
             this.onVehicle?.(id);
         };
-        const pick = (id) => { choose(id); remember(CAR_KEY, id); };
-        const step = (d) => pick(GARAGE[(GARAGE.indexOf(this.selectedVehicle) + d + GARAGE.length) % GARAGE.length]);
-        cards.forEach(c => c.addEventListener('click', () => pick(c.dataset.type)));
+        const step = (d) => choose(GARAGE[(GARAGE.indexOf(this.selectedVehicle) + d + GARAGE.length) % GARAGE.length]);
+        cards.forEach(c => c.addEventListener('click', () => choose(c.dataset.type)));
         $('prev-vehicle').addEventListener('click', () => step(-1)); $('next-vehicle').addEventListener('click', () => step(1));
         document.addEventListener('keydown', (e) => {
             if (this.els.menu.style.display === 'none' || e.target === this.els.nameInput) return;
             if (e.key === 'ArrowLeft') step(-1); else if (e.key === 'ArrowRight') step(1);
         });
-        const saved = recall(CAR_KEY);
-        choose(Object.hasOwn(VEHICLES, saved) ? saved : 'super');
+        choose(START_VEHICLE);
         this.els.nameInput.value = recall(NAME_KEY) || '';
     }
 
@@ -404,12 +422,19 @@ export class HUD {
         this.els.arenaNote.textContent = !players || !MAPS[theme] ? note : `${players} playing in ${MAPS[theme].name} now — your pick is a vote for the next round. ${note}`;
     }
 
-    /** The installed app is older than the server: playing would go wrong. */
-    showOutdated() {
-        this.els.arenaNote.textContent = 'This version of the app is too old. Please install the new one to play.';
-        const play = document.getElementById('play-btn');
-        play.disabled = true; play.textContent = 'UPDATE NEEDED';
-        this._outdated = true;
+    /** The installed app is fetching a newer game, or needs a new APK (see App.js). `must`: no playing before that. */
+    showUpdate({ state, part = 0, must, retry, apk }) {
+        const play = this.els.playBtn, note = this.els.arenaNote, percent = `${Math.floor(part * 100)}%`;
+        const failed = state === 'failed';
+        if (failed && !must) { note.textContent = ''; return; }        // the old copy still plays; the next start tries again
+        note.textContent = { loading: must ? 'Getting the new version. This happens by itself.' : `Getting the new version: ${percent}`,
+            later: 'New version ready. It starts the next time you open the app.', failed: 'The update did not work. Is the internet on?', apk: 'There is a new version of the app.' }[state];
+        if (apk) { const b = document.createElement('button'); b.type = 'button'; b.className = 'get-apk'; b.textContent = '⬇ Download the new app'; b.addEventListener('click', apk); note.append(b); }
+        this._outdated = must;
+        if (!must) return;
+        play.disabled = !failed; play.classList.add('updating'); play.style.setProperty('--part', state === 'loading' ? percent : '0%');
+        play.textContent = state === 'loading' ? `UPDATING ${percent}` : failed ? 'TRY AGAIN' : 'UPDATE NEEDED';
+        play.onclick = failed ? () => { play.onclick = null; retry(); } : null;
     }
 
     setupMenuHandlers(onPlay) {
@@ -417,7 +442,7 @@ export class HUD {
         const play = () => {
             if (started || this._outdated) return;
             started = true; remember(NAME_KEY, this.els.nameInput.value.trim());
-            onPlay(this.getPlayerName(), this.selectedVehicle, this.selectedMap);
+            onPlay(this.getPlayerName(), START_VEHICLE, this.selectedMap);
         };
         this.els.playBtn.addEventListener('click', play);
         this.els.nameInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') play(); });

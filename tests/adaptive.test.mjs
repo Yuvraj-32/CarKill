@@ -88,7 +88,7 @@ test('live game: bots come with the first person, play by the rules and leave wi
 test('live game: a bot hits a parked person, and every hit is told to its brain', () => {
     const room = new GameRoom({ bots: 1 }), real = Date.now; let now = real(); Date.now = () => now;
     try {
-        room.addPlayer('A', 'A', 'tank'); room.layout.boulders.length = room.layout.trees.length = room.layout.pits.length = 0;
+        room.addPlayer('A', 'A', 'tank', 'storm'); room.layout.boulders.length = room.layout.trees.length = room.layout.pits.length = 0;
         room.physics.dispose(); room.physics = new room.physics.constructor(RAPIER, room.layout);
         for (const p of room.players.values()) room.physics.addCar(p.id, p.vehicleType, p.bot ? 60 : 60, p.bot ? 40 : 90, 0);
         now += RULES.spawnProtectionMs + 10; let hits = 0;

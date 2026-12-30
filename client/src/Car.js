@@ -164,16 +164,19 @@ export class Car {
         }
 
         const canvas = document.createElement('canvas');
-        canvas.width = 256; canvas.height = 88;
+        canvas.width = 256; canvas.height = 60;
         const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
         const mat = new THREE.SpriteMaterial({ map, transparent: true, toneMapped: false, fog: false });
         this.nameSprite = new THREE.Sprite(mat);
-        this.nameSprite.scale.set(4, 1.375, 1);
-        this.nameSprite.position.set(0, LOOK[this.type].tagY + 0.15, 0);
+        this.sizeTag(12);
+        this.nameSprite.position.set(0, LOOK[this.type].tagY, 0);
         this.group.add(this.nameSprite);
         this._tagName = name; this._tagShown = this.health; this._tagKey = null;
         this._updateTag(0);
     }
+
+    /** Small next to the camera; far away it shrinks more slowly than the car, so it can still be read. */
+    sizeTag(distance) { const w = 1.9 * Math.max(1, Math.min(2.2, Math.sqrt(distance / 12))); this.nameSprite?.scale.set(w, w * 60 / 256, 1); }
 
     /** Name and health bar. Health just lost stays white for a moment. Redrawn only when something changed. */
     _updateTag(dt) {
@@ -181,22 +184,18 @@ export class Car {
         const part = Math.max(0, Math.min(1, this.health / this.maxHealth));
         const gone = this._tagShown / this.maxHealth - part;
         this._tagShown = gone <= 0.004 ? this.health : Math.max(this.health, this._tagShown - (0.15 + gone * 2.5) * this.maxHealth * dt);
-        const key = `${Math.ceil(this.health)}/${this.maxHealth}/${Math.round(this._tagShown / this.maxHealth * 110)}`;
+        const key = `${Math.round(part * 220)}/${Math.round(this._tagShown / this.maxHealth * 110)}`;
         if (key === this._tagKey) return;
         this._tagKey = key;
 
         const map = this.nameSprite.material.map, ctx = map.image.getContext('2d'), wide = 232;
-        ctx.clearRect(0, 0, 256, 88);
-        ctx.fillStyle = 'rgba(0, 0, 0, 0.55)'; ctx.fillRect(6, 4, 244, 80);
-        ctx.fillStyle = '#ffffff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.font = 'bold 28px system-ui, "Segoe UI", Roboto, sans-serif';
-        ctx.fillText(this._tagName, 128, 27, wide);
-        ctx.fillStyle = '#3a3a3a'; ctx.fillRect(12, 50, wide, 26);
-        ctx.fillStyle = '#ffffff'; ctx.fillRect(12, 50, wide * Math.min(1, this._tagShown / this.maxHealth), 26);
-        ctx.fillStyle = part > 0.6 ? '#2ecc71' : part > 0.3 ? '#f39c12' : '#e74c3c'; ctx.fillRect(12, 50, wide * part, 26);
-        ctx.font = 'bold 21px system-ui, "Segoe UI", Roboto, sans-serif'; ctx.lineWidth = 4; ctx.strokeStyle = 'rgba(0, 0, 0, 0.7)';
-        const text = `${Math.ceil(this.health)} / ${this.maxHealth}`;
-        ctx.strokeText(text, 128, 64); ctx.fillStyle = '#ffffff'; ctx.fillText(text, 128, 64);
+        ctx.clearRect(0, 0, 256, 60);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round';
+        ctx.font = 'bold 30px system-ui, "Segoe UI", Roboto, sans-serif'; ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(0, 0, 0, 0.75)';
+        ctx.strokeText(this._tagName, 128, 21, wide); ctx.fillStyle = '#ffffff'; ctx.fillText(this._tagName, 128, 21, wide);
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.7)'; ctx.fillRect(9, 41, wide + 6, 16);
+        ctx.fillStyle = '#ffffff'; ctx.fillRect(12, 44, wide * Math.min(1, this._tagShown / this.maxHealth), 10);
+        ctx.fillStyle = part > 0.6 ? '#2ecc71' : part > 0.3 ? '#f39c12' : '#e74c3c'; ctx.fillRect(12, 44, wide * part, 10);
         map.needsUpdate = true;
     }
 

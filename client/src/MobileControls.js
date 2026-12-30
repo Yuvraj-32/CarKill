@@ -13,6 +13,7 @@ const BUTTON_DEFS = [
     { id: 'btn-up',     label: '▲', key: 'ArrowUp'    },
     { id: 'btn-down',   label: '▼', key: 'ArrowDown'  },
     { id: 'btn-hand',   label: 'DRIFT', key: 'Space'  },
+    { id: 'btn-power',  label: '',  key: 'KeyE'       },       // only on maps with power-ups
 ];
 
 // 4 preset layouts – positions are CSS [left, bottom]. Buttons are 70px wide, so
@@ -25,6 +26,7 @@ const PRESETS = {
             'btn-up':    ['calc(96vw - 156px)', 'calc(8vh + 24px)'],
             'btn-down':  ['calc(96vw - 70px)', '8vh'],
             'btn-hand':  ['calc(96vw - 70px)', 'calc(8vh + 77px)'],
+            'btn-power': ['calc(96vw - 156px)', 'calc(8vh + 101px)'],
         }
     },
     thumbs: {
@@ -34,6 +36,7 @@ const PRESETS = {
             'btn-up':    ['calc(98vw - 168px)', '20vh'],
             'btn-down':  ['calc(98vw - 70px)', '10vh'],
             'btn-hand':  ['calc(98vw - 70px)', 'calc(10vh + 73px)'],
+            'btn-power': ['calc(98vw - 168px)', 'calc(20vh + 77px)'],
         }
     },
     lefty: {
@@ -41,6 +44,7 @@ const PRESETS = {
             'btn-up':    ['4vw', 'calc(8vh + 24px)'],
             'btn-down':  ['calc(4vw + 86px)', '8vh'],
             'btn-hand':  ['calc(4vw + 86px)', 'calc(8vh + 77px)'],
+            'btn-power': ['4vw', 'calc(8vh + 101px)'],
             'btn-left':  ['calc(96vw - 156px)', '10vh'],
             'btn-right': ['calc(96vw - 70px)', '10vh'],
         }
@@ -52,6 +56,7 @@ const PRESETS = {
             'btn-up':    ['calc(98vw - 148px)', 'calc(2vh + 78px)'],
             'btn-down':  ['calc(98vw - 148px)', '2vh'],
             'btn-hand':  ['calc(98vw - 304px)', 'calc(2vh + 39px)'],
+            'btn-power': ['calc(98vw - 70px)', 'calc(2vh + 117px)'],
         }
     }
 };
@@ -335,6 +340,14 @@ export class MobileControls {
             btn.addEventListener('mouseup',   () => { this.keys[key] = false; });
             btn.addEventListener('mouseleave',() => { this.keys[key] = false; });
         });
+    }
+
+    /** The power-up carried ({ icon, color }) or null; nothing at all where there are none. */
+    setPower(shown, power) {
+        const btn = this._buttons['btn-power'];
+        if (!btn) return;
+        btn.classList.toggle('on', shown); btn.classList.toggle('ready', !!power);
+        btn.textContent = power?.icon ?? '✦'; btn.style.setProperty('--power', power?.color ?? '#888');
     }
 
     show() {

@@ -8,7 +8,6 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
 
@@ -271,7 +270,9 @@ const GradeShader = {
         gain: { value: new THREE.Vector3(1, 1, 1) },
         saturation: { value: 1.1 },
         contrast: { value: 1.06 },
-        vignette: { value: 0.3 }
+        vignette: { value: 0.18 },
+        pixel: { value: new THREE.Vector2() },       // size of one pixel of the picture that comes in
+        sharpen: { value: 0.5 }
     },
     vertexShader: /* glsl */`
         varying vec2 vUv;
@@ -279,11 +280,18 @@ const GradeShader = {
     fragmentShader: /* glsl */`
         uniform sampler2D tDiffuse;
         uniform vec3 lift, gain;
-        uniform float saturation, contrast, vignette;
+        uniform float saturation, contrast, vignette, sharpen;
+        uniform vec2 pixel;
         varying vec2 vUv;
         void main() {
+            // Contrast-adaptive sharpening (after AMD CAS): crisp detail, no halos around edges that are sharp already
             vec4 tex = texture2D( tDiffuse, vUv );
-            vec3 c = tex.rgb * gain + lift * ( 1.0 - tex.rgb );
+            vec3 n = texture2D( tDiffuse, vUv + vec2( 0.0, pixel.y ) ).rgb, s = texture2D( tDiffuse, vUv - vec2( 0.0, pixel.y ) ).rgb;
+            vec3 e = texture2D( tDiffuse, vUv + vec2( pixel.x, 0.0 ) ).rgb, w = texture2D( tDiffuse, vUv - vec2( pixel.x, 0.0 ) ).rgb;
+            vec3 low = min( tex.rgb, min( min( n, s ), min( e, w ) ) ), high = max( tex.rgb, max( max( n, s ), max( e, w ) ) );
+            vec3 k = - sqrt( clamp( min( low, 1.0 - high ) / max( high, 1e-4 ), 0.0, 1.0 ) ) * mix( 0.1, 0.2, sharpen );
+            vec3 p = clamp( ( tex.rgb + ( n + s + e + w ) * k ) / ( 1.0 + 4.0 * k ), 0.0, 1.0 );
+            vec3 c = p * gain + lift * ( 1.0 - p );
             float l = dot( c, vec3( 0.2126, 0.7152, 0.0722 ) );
             c = mix( vec3( l ), c, saturation );
             c = ( c - 0.5 ) * contrast + 0.5;
@@ -298,7 +306,8 @@ const GRADES = {
     wasteland: { lift: [0.025, 0.012, 0.0], gain: [1.06, 1.0, 0.9], saturation: 1.12, contrast: 1.07 },
     toxic:     { lift: [0.0, 0.018, 0.022], gain: [1.0, 1.0, 0.95], saturation: 0.95, contrast: 1.08 },
     storm:     { lift: [0.005, 0.01, 0.025], gain: [0.94, 0.97, 1.05], saturation: 0.86, contrast: 1.12 },
-    city:      { lift: [0.012, 0.004, 0.034], gain: [1.03, 0.98, 1.08], saturation: 1.18, contrast: 1.06 }
+    city:      { lift: [0.012, 0.004, 0.034], gain: [1.03, 0.98, 1.08], saturation: 1.18, contrast: 1.06 },
+    toy:       { lift: [0.0, 0.0, 0.006], gain: [1.02, 1.0, 1.0], saturation: 1.12, contrast: 1.03 }
 };
 
 // ============================================================================
@@ -316,7 +325,8 @@ export class PostFX {
         this.quality = this.setting === 'auto' ? (isMobile ? 'low' : 'high') : this.setting;
         this._fpsFrames = 0; this._fpsTime = 0; this._fpsWarmup = 5; this._autoDropped = false;
         // Adaptive resolution: `scale` of the full pixel ratio currently drawn
-        this._fullRatio = renderer.getPixelRatio();
+        this._ratio = this._fullRatio();
+        renderer.setPixelRatio(this._ratio);
         this.scale = 1; this._res = { frames: 0, time: 0, wait: 4, before: 0, good: 0, useless: 0 };
         this._grade = GRADES.wasteland;
         this.smooth = !isMobile;        // 4× MSAA; given up first when High is too slow
@@ -329,15 +339,26 @@ export class PostFX {
         catch { return 'auto'; }
     }
 
+    /** Pixels drawn per CSS pixel at full sharpness: the screen's own, up to what a phone or laptop can bear. */
+    _fullRatio() { return Math.min(window.devicePixelRatio, !this.isMobile || this.quality === 'high' ? 2 : 1.5); }
+
+    /**
+     * Fewest pixels Auto-resolution may go down to. High stays close to the screen's own
+     * resolution: fewer would look worse than Low.
+     */
+    get _minScale() { return this.quality === 'high' ? 0.8 : Math.min(1, Math.max(0.75, 1 / this._ratio)); }
+
     _buildComposer() {
-        const w = window.innerWidth, h = window.innerHeight, pr = this.renderer.getPixelRatio();
-        const target = new THREE.WebGLRenderTarget(w * pr, h * pr, { type: THREE.HalfFloatType });
+        const w = window.innerWidth, h = window.innerHeight, pr = this._ratio * this.scale;
+        // Colours are finished while the scene is drawn, as in Low, not afterwards: haze stays thin, edges are
+        // smoothed in the colours you see, and one pass is saved. three.js does that only for targets marked like this.
+        const target = new THREE.WebGLRenderTarget(w * pr, h * pr, { colorSpace: THREE.SRGBColorSpace });
         this.composer = new EffectComposer(this.renderer, target);
+        for (const t of [this.composer.renderTarget1, this.composer.renderTarget2]) { t.isXRRenderTarget = true; t.texture.internalFormat = 'RGBA8'; }
         this.composer.setPixelRatio(pr);
         this.composer.setSize(w, h);
 
         this.composer.addPass(new RenderPass(this.scene, this.camera));
-        this.composer.addPass(new OutputPass());            // ACES filmic + sRGB
         this.fxaa = new ShaderPass(FXAAShader);              // the cheap way, for computers that can't hold 4× MSAA
         this.composer.addPass(this.fxaa);
         this.grade = new ShaderPass(GradeShader);
@@ -363,20 +384,22 @@ export class PostFX {
         const c = this.composer;
         if (!c) return;
         this.fxaa.enabled = !on;
-        // Without FXAA two passes swap buffers, so the scene is always drawn into the same one: only that needs the samples.
-        c.readBuffer = c.renderTarget2; c.writeBuffer = c.renderTarget1;
+        // The scene is always drawn into renderTarget2 (see render): only that needs the samples.
         const samples = on ? 4 : 0;
         if (c.renderTarget2.samples !== samples) { c.renderTarget2.samples = samples; c.renderTarget2.dispose(); }
+        this._sizeFxaa(window.innerWidth, window.innerHeight);
     }
 
     _sizeFxaa(w, h) {
-        const pr = this.renderer.getPixelRatio();
+        const pr = this._ratio * this.scale;
         this.fxaa.uniforms.resolution.value.set(1 / (w * pr), 1 / (h * pr));
+        this.grade.uniforms.pixel.value.set(1 / (w * pr), 1 / (h * pr));
+        this.grade.uniforms.sharpen.value = this.scale < 1 || !this.smooth ? 1 : 0.35;
     }
 
     setSize(w, h) {
         if (!this.composer) return;
-        this.composer.setPixelRatio(this.renderer.getPixelRatio());
+        this.composer.setPixelRatio(this._ratio * this.scale);
         this.composer.setSize(w, h);
         this._sizeFxaa(w, h);
     }
@@ -401,7 +424,7 @@ export class PostFX {
         this._autoDropped = false; this._fpsWarmup = 3;
         this._setSmooth(!this.isMobile);
         this._setQuality(this.setting === 'auto' ? (this.isMobile ? 'low' : 'high') : this.setting);
-        _toast(`Graphics: ${this.setting.toUpperCase()}${this.setting === 'auto' ? ` (${this.quality})` : this.setting !== this.quality ? ' — getting ready…' : ''}`);
+        toast(`Graphics: ${this.setting.toUpperCase()}${this.setting === 'auto' ? ` (${this.quality})` : this.setting !== this.quality ? ' — getting ready…' : ''}`);
     }
 
     /** First switch to High: keep playing on Low while its shaders compile in the background. */
@@ -425,7 +448,8 @@ export class PostFX {
             return;
         }
         this.quality = q;
-        this._setScale(1);
+        this._ratio = this._fullRatio();
+        this._setScale(1, true);
         this._res = { frames: 0, time: 0, wait: 3, before: 0, good: 0, useless: 0 };
         if (this.onQualityChange) this.onQualityChange(q);
     }
@@ -442,15 +466,16 @@ export class PostFX {
             if (fps < 28) {
                 this._autoDropped = true;
                 this._setQuality('low');
-                _toast('Graphics: AUTO (low) — change it with ' + (this.isMobile ? '⚙' : 'G'));
+                toast('Graphics: AUTO (low) — change it with ' + (this.isMobile ? '⚙' : 'G'));
             }
         }
     }
 
-    _setScale(s) {
-        if (s === this.scale) return;
+    /** In High only the 3D picture gets fewer pixels; the last pass draws it sharpened at the screen's full resolution. */
+    _setScale(s, always = false) {
+        if (s === this.scale && !always) return;
         this.scale = s;
-        this.renderer.setPixelRatio(this._fullRatio * s);
+        this.renderer.setPixelRatio(this._ratio * (this.quality === 'high' ? 1 : s));
         this.setSize(window.innerWidth, window.innerHeight);
     }
 
@@ -465,7 +490,7 @@ export class PostFX {
         if (r.wait > 0) { r.wait -= delta; return; }
         r.frames++; r.time += delta;
         if (r.time < 1.5) return;
-        const fps = r.frames / r.time, min = 0.6;
+        const fps = r.frames / r.time, min = this._minScale, slow = this.quality === 'high' ? 36 : 45;
         r.frames = r.time = 0;
         if (r.before) {
             if (r.before.smooth) { r.before = 0; return; }
@@ -473,10 +498,10 @@ export class PostFX {
             if (!helped) { this._setScale(r.before.scale); r.before = 0; r.wait = 20 * 3 ** r.useless++; return; }
             r.before = 0;
         }
-        if (fps < 45 && this.quality === 'high' && this.smooth) {       // cheaper edges first: a sharp picture matters more
+        if (fps < slow && this.quality === 'high' && this.smooth) {       // cheaper edges first: a sharp picture matters more
             r.before = { smooth: true }; r.good = 0; r.wait = 0.5;
             this._setSmooth(false);
-        } else if (fps < 45 && this.scale > min) {
+        } else if (fps < slow && this.scale > min) {
             r.before = { fps, scale: this.scale }; r.good = 0; r.wait = 0.5;
             this._setScale(Math.max(min, this.scale * 0.8));
         } else if (fps > 56 && this.scale < 1) {
@@ -487,7 +512,8 @@ export class PostFX {
     render(delta) {
         this._watchFps(delta);
         this._watchResolution(delta);
-        if (this.quality === 'high') this.composer.render(delta);
+        const c = this.composer;
+        if (this.quality === 'high') { c.readBuffer = c.renderTarget2; c.writeBuffer = c.renderTarget1; c.render(delta); }
         else this.renderer.render(this.scene, this.camera);
     }
 
@@ -499,7 +525,7 @@ export class PostFX {
 }
 
 let _toastTimer = null;
-function _toast(text) {
+export function toast(text) {
     let el = document.getElementById('gfx-toast');
     if (!el) {
         el = document.createElement('div');

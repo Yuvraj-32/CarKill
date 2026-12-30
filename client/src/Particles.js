@@ -14,7 +14,9 @@ const KINDS = {
     smoke:  { from: 0.9,  to: 4.4,  alpha: 0.60, fall: -1.6, drag: 1.6, glow: 0 },
     fire:   { from: 0.7,  to: 2.6,  alpha: 0.95, fall: -2.0, drag: 3.0, glow: 3.2 },
     spark:  { from: 0.16, to: 0.03, alpha: 1.0,  fall: 15,   drag: 0.4, glow: 5.0 },
-    debris: { from: 0.42, to: 0.22, alpha: 1.0,  fall: 15,   drag: 0.1, glow: 0 }
+    debris: { from: 0.42, to: 0.22, alpha: 1.0,  fall: 15,   drag: 0.1, glow: 0 },
+    flame:  { from: 0.5,  to: 0.95, alpha: 0.95, fall: -1.5, drag: 0.2, glow: 0 },       // solid colours: in bright daylight light alone would look white
+    bit:    { from: 0.34, to: 0.08, alpha: 1.0,  fall: 9,    drag: 0.8, glow: 0 }
 };
 const KIND = Object.values(KINDS);
 Object.keys(KINDS).forEach((k, i) => { KINDS[k].id = i; });
@@ -171,13 +173,21 @@ export class ParticleSystem {
                 [c, c * 0.8, c * 0.65], rnd(0.7, 1.4));
         }
 
-        // Ground shockwave ring
+        // Brief flash of light
+        const light = this._flash;
+        light.intensity = 7;
+        light.position.set(position.x, 2.5, position.z);
+        this._ring(position, 0xffc890, 14, 0.6, light);
+    }
+
+    /** A ring that races outwards over the ground, to `size` metres. */
+    _ring(position, color, size, life, light = null) {
         const ringGeo = new THREE.RingGeometry(0.35, 1, 40, 4);
         const fade = [0, 0.25, 0.8, 1, 0], rgba = new Float32Array(ringGeo.attributes.position.count * 4);
         for (let v = 0; v < rgba.length / 4; v++) rgba.set([1, 1, 1, fade[Math.floor(v / 41)]], v * 4);
         ringGeo.setAttribute('color', new THREE.BufferAttribute(rgba, 4));
         const ringMat = new THREE.MeshBasicMaterial({
-            color: 0xffc890, vertexColors: true, transparent: true, opacity: 0.5,
+            color, vertexColors: true, transparent: true, opacity: 0.5,
             side: THREE.DoubleSide, depthWrite: false, blending: THREE.AdditiveBlending, fog: false
         });
         const ring = new THREE.Mesh(ringGeo, ringMat);
@@ -185,12 +195,26 @@ export class ParticleSystem {
         ring.position.set(position.x, 0.15, position.z);
         this.scene.add(ring);
 
-        // Brief flash of light
-        const light = this._flash;
-        light.intensity = 7;
-        light.position.set(position.x, 2.5, position.z);
+        this._blasts.push({ ring, light, age: 0, life, size, strong: light ? 0.5 : 1 });
+        return ringMat;
+    }
 
-        this._blasts.push({ ring, light, age: 0, life: 0.6 });
+    // ---- Power-ups ----
+
+    /** Nitro: a flame out of the exhaust. dir: the way the car points. */
+    spawnNitro(p, dir, vx, vz) {
+        const back = rnd(5, 9);
+        this._spawn(KINDS.flame, p.x, p.y, p.z, vx - dir.x * back + spread(0.6), rnd(0, 0.8), vz - dir.z * back + spread(0.6), Math.random() < 0.3 ? [0.3, 0.9, 3] : [3, rnd(0.6, 1.5), 0.04], rnd(0.16, 0.36), 1.25);
+    }
+
+    /** Bright bits in one colour rising round a car: picked up, mended, shield gone. */
+    spawnGlitter(p, [r, g, b], n = 26) {
+        for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, d = rnd(1, 2.6); this._spawn(KINDS.bit, p.x + Math.cos(a) * d, p.y + rnd(0, 1.2), p.z + Math.sin(a) * d, Math.cos(a) * 2.5, rnd(3, 8), Math.sin(a) * 2.5, i % 3 ? [r * 1.8, g * 1.8, b * 1.8] : [2, 2, 2], rnd(0.5, 1), 1.5); }
+    }
+
+    spawnShock(p, radius) {
+        for (const [size, life] of [[radius, 0.55], [radius * 0.65, 0.4]]) Object.assign(this._ring(p, 0x8a1cf0, size, life), { blending: THREE.NormalBlending });
+        for (let i = 0; i < 34; i++) { const a = i / 34 * 6.28, v = rnd(16, 24); this._spawn(KINDS.dust, p.x + Math.cos(a) * 2, 0.4, p.z + Math.sin(a) * 2, Math.cos(a) * v, rnd(0.5, 2), Math.sin(a) * v, [0.45, 0.16, 0.9], rnd(0.45, 0.8), 1.2); }
     }
 
     // -------------------------------------------------------------------------
@@ -301,14 +325,14 @@ export class ParticleSystem {
                 this.scene.remove(b.ring);
                 b.ring.geometry.dispose();
                 b.ring.material.dispose();
-                b.light.intensity = 0;
+                if (b.light) b.light.intensity = 0;
                 this._blasts.splice(i, 1);
                 continue;
             }
-            const s = 1 + Math.sqrt(t) * 13;
+            const s = 1 + Math.sqrt(t) * (b.size - 1);
             b.ring.scale.set(s, s, s);
-            b.ring.material.opacity = 0.5 * (1 - t) ** 2;
-            b.light.intensity = 7 * (1 - t);
+            b.ring.material.opacity = b.strong * (1 - t) ** (b.light ? 2 : 1);
+            if (b.light) b.light.intensity = 7 * (1 - t);
         }
 
     }
@@ -328,7 +352,7 @@ export class ParticleSystem {
             this.scene.remove(b.ring);
             b.ring.geometry.dispose();
             b.ring.material.dispose();
-            b.light.intensity = 0;
+            if (b.light) b.light.intensity = 0;
         });
         this._blasts = [];
     }

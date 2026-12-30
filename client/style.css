@@ -408,10 +408,44 @@ body {
   letter-spacing: 1px;
   white-space: nowrap;
   color: #fff;
+  text-align: center;
   text-shadow: 0 2px 8px #000, 0 0 3px #000;
   opacity: 0;
   pointer-events: none;
 }
+#crash-note.power { color: var(--power, #fff); } #crash-note.power small { font: 700 16px var(--ui-font); letter-spacing: 0; color: #fff; }
+
+/* ---- Power-ups ---- */
+#power-slot {
+  position: absolute;
+  bottom: 84px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 46px;
+  box-sizing: border-box;
+  padding: 0 14px;
+  background: rgba(0, 0, 0, 0.55);
+  border: 2px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  color: rgba(255, 255, 255, 0.62);
+  font: 800 13px var(--ui-font);
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+#power-slot[hidden], .touch #power-slot { display: none; }
+#power-slot kbd { display: none; padding: 3px 9px; border-radius: 6px; background: #fff; color: #111; font: 900 14px var(--ui-font); }
+#power-slot.ready { color: #fff; border-color: var(--power); box-shadow: 0 0 18px -2px var(--power); animation: power-got 0.35s ease-out; }
+#power-slot.ready kbd { display: inline-block; }
+#power-icon { font-size: 24px; line-height: 1; }
+@keyframes power-got { 0% { transform: translateX(-50%) scale(1.35); } 100% { transform: translateX(-50%) scale(1); } }
+#mobile-controls #btn-power { display: none; }
+#mobile-controls #btn-power.on, #mobile-controls.edit-mode #btn-power { display: flex; }
+#btn-power { color: rgba(255, 255, 255, 0.3); }
+#btn-power.ready { color: #fff; font-size: 32px; border: 3px solid var(--power); box-shadow: 0 0 16px var(--power); background: rgba(0, 0, 0, 0.6); }
+
 #crash-note.show { animation: crash-note 1.3s ease-out; }
 #crash-note .cn-dealt { color: #ffcf4d; }
 #crash-note .cn-taken { color: #ff6b6b; }
@@ -1034,3 +1068,17 @@ body {
 @media (orientation: landscape) and (max-height: 335px) {
   .vote-btn { padding: 6px; font-size: 10px; }
 }
+
+/* ---- Sound switches (SoundButtons.js) ---- */
+.sound-btns { display: flex; gap: 8px; }
+.sound-btns button { position: relative; width: 36px; height: 36px; padding: 0; font-size: 17px; line-height: 1; background: rgba(8, 8, 16, 0.6); border: 1px solid rgba(255, 255, 255, 0.22); border-radius: 9px; cursor: pointer; pointer-events: auto; }
+.sound-btns button:hover { background: rgba(50, 50, 76, 0.85); }
+.sound-btns button.off span { opacity: 0.4; filter: grayscale(1); }
+.sound-btns button.off::after { content: ""; position: absolute; left: 5px; right: 5px; top: 50%; height: 3px; margin-top: -1.5px; background: #ff5050; border-radius: 2px; transform: rotate(-45deg); }
+#menu-brand .sound-btns { margin-top: 12px; }
+#game-sound { position: absolute; left: 30px; bottom: 58px; }
+.touch #game-sound { display: none; }               /* phones: behind the cog */
+.ctrl-sound { display: flex; gap: 10px; }
+.ctrl-sound button { flex: 1; padding: 11px 0; font: 700 13px var(--ui-font); color: #fff; background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.16); border-radius: 10px; }
+.ctrl-sound button.off { color: #ff9a9a; }
+#ctrl-panel-box { max-height: 96dvh; overflow-y: auto; }

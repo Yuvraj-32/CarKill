@@ -8,6 +8,7 @@
 // ============================================================================
 import { ArenaPhysics, DT, cleanInput } from './physics.mjs';
 import { buildLayout } from './layout.mjs';
+import { POWER_IDS } from './powers.mjs';
 
 const TELEPORT = 12;            // m of error that is shown as a jump instead of a glide
 const FADE_PER_SEC = 9;         // how fast the visual offset disappears
@@ -31,7 +32,8 @@ function nlerp(a, b, t) {
 /** Undo GameRoom.getSnapshot()'s packing. */
 export function unpackCar(a) {
     return { id: a[0], life: a[1], lastSeq: a[2], health: a[3], coins: a[4], throttle: a[5], steerInput: a[6], hand: a[21],
-             state: { p: a.slice(7, 10), q: a.slice(10, 14), v: a.slice(14, 17), w: a.slice(17, 20), steer: a[20], grip: a.slice(22, 28) } };
+             state: { p: a.slice(7, 10), q: a.slice(10, 14), v: a.slice(14, 17), w: a.slice(17, 20), steer: a[20], grip: a.slice(22, 29) },
+             power: POWER_IDS[a[29] - 1] ?? null, shield: !!a[30] };
 }
 
 export class ClientSim {

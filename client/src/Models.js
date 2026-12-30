@@ -31,7 +31,7 @@ export const loadModels = () => loading ??= Promise.all([load(FILES.slice(1)), l
 export const loadVehicle = loadOnce;
 export const hasVehicle = (type) => models.has(type + '_body');
 /** The extra models a map needs. Fetched only when that map comes up, to keep the first load small. */
-export const loadMapModels = (theme) => theme === 'city' ? loadOnce('city') : Promise.resolve();
+export const loadMapModels = (theme) => theme === 'city' || theme === 'toy' ? loadOnce(theme) : Promise.resolve();
 
 /** Parts of a model: [{ name: Blender material name, geometry }] */
 export const modelParts = (name) => models.get(name);

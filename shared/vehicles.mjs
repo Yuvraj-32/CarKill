@@ -32,6 +32,8 @@ export const VEHICLES = {
               bodyW: 2.4, bodyH: 1.0,  bodyL: 7.0, cabinH: 0.9,  wheelR: 0.56, wheelW: 0.34, comY: 0.58, stiffness: 42, travel: 0.26 }
 };
 export const VEHICLE_IDS = Object.keys(VEHICLES);
+/** Everybody begins a round in this one; the others are bought with coins after a wreck. */
+export const START_VEHICLE = 'car';
 
 /** How hard a ram by `attacker` hurts `victim`, 1 = two equal cars. */
 export function ramWeight(attacker, victim) {

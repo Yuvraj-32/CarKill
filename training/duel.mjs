@@ -30,7 +30,7 @@ export class Duel {
     /** Anything left out is drawn from the seed. `apart`: how far away the opponent starts, in metres. `health`: 0 … 1 each. */
     reset({ seed = Math.floor(Math.random() * 1e9), theme, types, apart, health = [1, 1] } = {}) {
         const rng = this.rng = createSeededRng(seed), pick = (l) => l[Math.floor(rng() * l.length)];
-        this.theme = theme ?? pick(MAP_IDS);
+        this.theme = theme ?? pick(MAP_IDS.filter(id => id !== 'toy'));      // bots learn without power-ups
         this.layout = buildLayout(Math.floor(rng() * 1e6), this.theme);
         this.sim?.dispose();
         this.sim = this.makeArena(this.layout);

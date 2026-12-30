@@ -4,15 +4,56 @@
 // ============================================================================
 import { PROTOCOL } from '../../shared/version.mjs';
 
-const APP = window.WRECKONING_APP;        // { server }, written into the page by mobile/build.mjs
+const APP = window.WRECKONING_APP;        // { server, shell }, from app-config.js inside the APK
 export const SERVER = APP?.server ?? '';
+const plugin = (name) => APP && window.Capacitor?.Plugins?.[name];
 
-/** Is this copy of the game too old for what the server says it runs? */
-export const isOutdated = (arena) => !!APP && arena.protocol > PROTOCOL;
+/** Which game files are these? '' if unknown. */
+const mine = APP ? fetch('/bundle.json').then(r => r.json()).then(b => b.version).catch(() => '') : Promise.resolve('');
+
+/** The start screen works: a newly fetched version may stay (otherwise the app goes back to the last one). */
+export async function startScreenWorks() { const v = await mine; if (v) plugin('Updater')?.ready({ version: v }).catch(() => {}); }
+
+/**
+ * Is this copy of the game older than the server's? Then replace it by itself (Updater.java).
+ * @param arena what /arena said  @param show ({ state, part, must, retry, apk }) draws it; state: 'loading' | 'later' | 'failed' | 'apk'
+ * @param mayRestart () → boolean: nobody is doing anything on the start screen yet
+ * @returns must the player wait for it?
+ */
+let busy = false;
+export function updateApp(arena, show, mayRestart) {
+    if (!APP) return false;
+    const must = arena.protocol > PROTOCOL, apk = () => { location.href = arena.apk; }, updater = plugin('Updater');
+    const files = updater && arena.app && !(arena.shell > APP.shell);
+    if (!files) {                                // the Android part itself is too old: only a new APK helps
+        if (must || (arena.apk && arena.shell > APP.shell)) show({ state: 'apk', must, apk: arena.apk && apk });
+        return must;
+    }
+    const run = async () => {
+        if (busy) return;
+        let listener;
+        try {
+            const version = await mine;
+            if (!version || version === arena.app) { if (must) throw new Error('Nothing newer to fetch'); return; }
+            busy = true;
+            if (must) show({ state: 'loading', part: 0, must });
+            listener = await updater.addListener('progress', ({ part }) => show({ state: 'loading', part, must }));
+            const list = await fetch(`${SERVER}/app/manifest.json`).then(r => { if (!r.ok) throw new Error(`Answer ${r.status}`); return r.json(); });
+            await updater.install({ ...list, server: SERVER });
+            if (must || mayRestart()) await updater.use({ version: list.version });
+            else show({ state: 'later', must });              // the next start takes it
+        } catch (e) {
+            console.warn('No update:', e);
+            show({ state: 'failed', must, retry: run, apk: arena.apk && apk });
+        } finally { listener?.remove(); busy = false; }
+    };
+    run();
+    return must;
+}
 
 /** The phone's back button. @param inGame () → boolean  @param say (text) shows a short message */
 export function setupBackButton(inGame, say) {
-    const native = APP && window.Capacitor?.Plugins?.App;
+    const native = plugin('App');
     if (!native) return;
     let last = -Infinity;
     native.addListener('backButton', () => {

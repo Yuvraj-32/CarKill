@@ -8,7 +8,8 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
 import { buildLayout, findSpawn, openHeading, RIVER, HALF } from '../shared/layout.mjs';
 import { MAP_IDS, validMap } from '../shared/maps.mjs';
-import { VEHICLES, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
+import { POWERS, POWER_IDS, CRATE } from '../shared/powers.mjs';
+import { VEHICLES, START_VEHICLE, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
 import { CRASH, crashDamage } from '../shared/crash.mjs';
 import { Crew } from './bots/crew.mjs';
 
@@ -63,6 +64,7 @@ export class GameRoom {
         this.matchTimeLeft = RULES.matchSeconds;
         this.matchState = 'playing';    // 'playing' | 'celebrating'
         this.coins.clear();
+        this.crates = (this.layout.crates ?? []).map(({ x, z }) => ({ x, z, power: pickOne(POWER_IDS), backAt: 0 }));
         this._hitCooldowns = new Map();
         this.crew.lose(null);
     }
@@ -91,9 +93,10 @@ export class GameRoom {
         this._newMap(this._winningMap());
         for (const p of this.players.values()) {
             p.kills = p.deaths = p.coins = 0;
+            p.vehicleType = START_VEHICLE;
             this._spawn(p);
         }
-        this._say('roundReset', { map: this.map, players: this.describePlayers() });
+        this._say('roundReset', { map: this.map, players: this.describePlayers(), crates: this.getCrates() });
         this._say('leaderboard', this.getLeaderboard());
     }
 
@@ -126,7 +129,7 @@ export class GameRoom {
         const p = {
             id, name, vehicleType: type, color: pickOne(COLORS),
             health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
-            invulnerableUntil: 0, loadingUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot
+            invulnerableUntil: 0, loadingUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot, power: null, shieldUntil: 0
         };
         this.players.set(id, p);
         this._spawn(p);
@@ -164,6 +167,7 @@ export class GameRoom {
         p.life++;                                           // lets browsers ignore states from before the teleport
         p.queue.length = 0;
         p.throttle = p.steer = p.hand = 0;
+        p.power = null; p.shieldUntil = 0;
     }
 
     /** Respawn after death, optionally buying another vehicle. */
@@ -205,7 +209,7 @@ export class GameRoom {
                 this.physics.setInput(p.id, input);
                 continue;
             }
-            this.school?.watch(this, p);
+            if (!this.crates.length) this.school?.watch(this, p);       // with power-ups people drive differently: nothing to learn for the other maps
             const next = p.queue.shift();
             if (next) { p.lastSeq = next.seq; p.idleTicks = 0; }
             else if (++p.idleTicks < RULES.coastAfterTicks) continue;       // late packet: keep the last input
@@ -216,7 +220,7 @@ export class GameRoom {
         const { impacts, hazards } = this.physics.step();
         for (const hit of impacts) if (hit.b) this._resolveHit(hit);
         for (const h of hazards) this._hazardDeath(h);
-        if (this.tick % 6 === 0) this._collectCoins();
+        if (this.tick % 6 === 0) { this._collectCoins(); this._collectCrates(); }
     }
 
     /** Two cars met: shared/crash.mjs says who is hurt and how much. */
@@ -231,10 +235,16 @@ export class GameRoom {
         this._hitCooldowns.set(key, now);
 
         const { type, aHits, toA, toB, force } = crashDamage(hit, vehicleSpec(p1.vehicleType), vehicleSpec(p2.vehicleType));
-        p1.health = Math.max(0, p1.health - toA); p2.health = Math.max(0, p2.health - toB);
-        const [attacker, victim, damage, attackerDamage] = aHits ? [p1, p2, toB, toA] : [p2, p1, toA, toB];
+        const blocked = [], through = (p, damage) => {
+            if (!damage || this.tick >= p.shieldUntil) return damage;
+            p.shieldUntil = 0; blocked.push(p.id);
+            return 0;
+        };
+        const toP1 = through(p1, toA), toP2 = through(p2, toB);
+        p1.health = Math.max(0, p1.health - toP1); p2.health = Math.max(0, p2.health - toP2);
+        const [attacker, victim, damage, attackerDamage] = aHits ? [p1, p2, toP2, toP1] : [p2, p1, toP1, toP2];
         this._say('hit', { attackerId: attacker.id, victimId: victim.id, type, damage: r2(damage), attackerDamage: r2(attackerDamage),
-                           force: r2(force), at: [r2(at.x), r2(at.y), r2(at.z)] });
+                           force: r2(force), at: [r2(at.x), r2(at.y), r2(at.z)], ...(blocked.length && { blocked }) });
 
         this.crew.hit(attacker, victim, type, damage, attackerDamage);
 
@@ -291,6 +301,42 @@ export class GameRoom {
         if (gone.length) this._say('coinsRemoved', gone);
     }
 
+    // ---- Power-ups ---------------------------------------------------------
+
+    _collectCrates() {
+        for (const [i, c] of this.crates.entries()) {
+            if (!c.power) {
+                if (this.tick < c.backAt) continue;
+                c.power = pickOne(POWER_IDS); this._say('crate', { i, power: c.power });
+            }
+            for (const p of this.players.values()) {
+                if (p.health <= 0 || p.power === c.power) continue;             // another kind is swapped for the one carried
+                const { p: pos } = this.physics.getState(p.id);
+                if (Math.hypot(pos[0] - c.x, pos[2] - c.z) > CRATE.range || pos[1] > 3) continue;
+                p.power = c.power; c.power = null; c.backAt = this.tick + CRATE.backAfter * TICK_RATE;
+                this._say('crate', { i, power: null, by: p.id, got: p.power });
+                break;
+            }
+        }
+    }
+
+    /** Use the power-up carried. Returns whether it did anything. */
+    usePower(id) {
+        const p = this.players.get(id), now = Date.now();
+        if (!p?.power || p.health <= 0 || this.matchState !== 'playing') return false;
+        const kind = p.power, { heal, seconds } = POWERS[kind];
+        if (kind === 'repair' && p.health >= p.maxHealth) return false;         // nothing to mend: keep it
+        p.power = null;
+        if (kind === 'nitro') this.physics.boost(id, seconds);
+        if (kind === 'repair') p.health = Math.min(p.maxHealth, p.health + p.maxHealth * heal);
+        if (kind === 'shield') p.shieldUntil = this.tick + seconds * TICK_RATE;
+        if (kind === 'shock') this.physics.shock(id, [...this.players.values()].filter(o => now < o.invulnerableUntil).map(o => o.id));
+        this._say('power', { id, kind, at: this.physics.getState(id).p.map(r2) });
+        return true;
+    }
+
+    getCrates() { return this.crates.map(c => c.power); }
+
     getCoins() { return [...this.coins.values()].map(({ id, x, z, value }) => ({ id, x, z, value })); }
 
     // ---- What browsers are told --------------------------------------------
@@ -302,13 +348,14 @@ export class GameRoom {
     }
     describePlayers() { return [...this.players.values()].map(p => this.describe(p)); }
 
-    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle, handbrake, grip…] */
+    /** Compact state, 20×/s: [id, life, lastSeq, health, coins, throttle, steer, pos…, quat…, vel…, angvel…, wheelAngle, handbrake, grip… (7), power carried, shield on] */
     getSnapshot() {
         const out = [];
         for (const p of this.players.values()) {
             const s = this.physics.getState(p.id);
             out.push([p.id, p.life, p.lastSeq, Math.round(p.health), p.coins, r2(p.throttle), r2(p.steer),
-                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer), p.hand, ...s.grip.map(r2)]);
+                ...s.p.map(r3), ...s.q.map(r4), ...s.v.map(r2), ...s.w.map(r2), r3(s.steer), p.hand, ...s.grip.map(r2),
+                POWER_IDS.indexOf(p.power) + 1, this.tick < p.shieldUntil ? 1 : 0]);
         }
         return out;
     }

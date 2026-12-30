@@ -4,7 +4,7 @@
 import { SERVER } from './App.js';
 
 const EVENTS = ['thoughts', 'init', 'playerJoined', 'playerLeft', 'playerRespawned', 'playerDied', 'hit', 'snap', 'leaderboard',
-    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes'];
+    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes', 'crate', 'power'];
 
 const WAKING = 'Waking up the server — this can take a minute…';
 
@@ -35,6 +35,7 @@ export class Network {
 
     get id() { return this.socket?.id ?? null; }
     sendInputs(first, inputs) { if (this.socket?.connected) this.socket.emit('input', first, inputs); }
+    usePower() { this.socket?.emit('usePower'); }
     watchBots(on) { this.socket?.emit('watchBots', on); }
     vote(map) { this.socket?.emit('vote', map); }
     requestRespawn(vehicleType) { this.socket?.emit('requestRespawn', { vehicleType }); }

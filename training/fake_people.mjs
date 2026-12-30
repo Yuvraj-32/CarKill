@@ -20,7 +20,7 @@ export function play(style, minutes, school, each) {
     const room = new GameRoom({ bots: 2, school }); let mind, seq = 0, input = [0, 0, 0], dead = 0; const trackers = new Map(), nobody = new Tracker();
     try {
         const pick = () => { mind = makeMind(typeof style === 'string' ? style : style[Math.floor(Math.random() * style.length)], Math.random, true); };
-        pick(); room.addPlayer('P', 'P', 'car');
+        pick(); room.addPlayer('P', 'P', 'car', ['wasteland', 'toxic', 'storm', 'city'][Math.floor(Math.random() * 4)]);      // not Toy Land: nothing is learned there
         for (let t = 0; t < minutes * 3600; t++) {
             now += 1000 / 60; const p = room.players.get('P');
             if (t % 60 === 0 && room.secondPassed()) { room.startNewRound(); trackers.clear(); pick(); }

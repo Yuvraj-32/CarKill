@@ -21,6 +21,9 @@ export const RAMPS = [
 /** The city's street grid: avenues run along z over the bridges, streets along x. */
 export const CITY = { avenues: [80, 220], streets: [50, 250], roadW: 14, lampEvery: 27 };
 
+/** Toy Land uses the same grid for its smooth roads. Crates lie where roads and open ground meet. */
+export const CRATES = [[80, 95], [220, 95], [80, 205], [220, 205], [150, 50], [150, 250], [32, 78], [268, 222], [268, 78], [32, 222]].map(([x, z]) => ({ x, z }));
+
 /** Mulberry32 — small deterministic random generator returning [0, 1). */
 export function createSeededRng(seed) {
     let s = seed >>> 0;
@@ -37,7 +40,7 @@ const near = (a, x, z, d) => Math.hypot(a.x - x, a.z - z) < d;
 const onRamp = (x, z, pad) => RAMPS.some(r => Math.abs(x - r.x) < r.w / 2 + pad && Math.abs(z - r.z) < r.d / 2 + pad + 14);
 
 /**
- * buildLayout(seed, theme) → { grip, boulders, trees, pits, sand, mountains }
+ * buildLayout(seed, theme) → { grip, boulders, trees, pits, sand, mountains, crates? }
  * In the city these are drawn as kiosks and tanks, street lamps, holes in the
  * pavement and puddles; the physics treats them the same. Every item gets its own `seed` so visuals can vary per item without
  * disturbing where anything stands.
@@ -57,6 +60,7 @@ export function buildLayout(seed, theme = 'wasteland') {
     };
 
     if (theme === 'city') return buildCity(out, place, rng, itemSeed);
+    if (theme === 'toy') return buildToy(out, place, rng);
 
     place(out.boulders, 13, 30, 20,
         (p, e) => !onRamp(p.x, p.z, 4) && !out.boulders.some(b => near(b, p.x, p.z, b.radius + e.radius + 7)),
@@ -108,6 +112,26 @@ function buildCity(out, place, rng, itemSeed) {
             !out.pits.some(o => near(o, p.x, p.z, 30)),
         () => ({ radius: 3 + rng() * 2 }));
     place(out.sand, 26, 10, 17, p => !onRamp(p.x, p.z, 1), () => ({ radius: 2.5 + rng() * 6.5 }));
+    return out;
+}
+
+/** Round brick towers, brick trees, pits of loose lava bricks. Everything stands on whole studs (1 m). */
+function buildToy(out, place, rng) {
+    const { avenues, streets, roadW } = CITY, whole = (list) => list.forEach(o => { o.x = Math.round(o.x); o.z = Math.round(o.z); });
+    const clear = (p, pad) => avenues.every(x => Math.abs(p.x - x) > roadW / 2 + pad) && streets.every(z => Math.abs(p.z - z) > roadW / 2 + pad) &&
+        !CRATES.some(c => near(c, p.x, p.z, pad + 7)) && !onRamp(p.x, p.z, pad + 1);
+    place(out.boulders, 14, 26, 23,
+        (p, e) => clear(p, e.radius + 2) && !out.boulders.some(b => near(b, p.x, p.z, b.radius + e.radius + 9)),
+        () => ({ radius: 1.8 + rng() * 2, rotX: 0, rotY: Math.floor(rng() * 4) * Math.PI / 2 }));
+    place(out.trees, 26, 14, 19,
+        p => clear(p, 2.5) && !out.boulders.some(b => near(b, p.x, p.z, b.radius + 5)) && !out.trees.some(t => near(t, p.x, p.z, 7)),
+        () => ({ height: 4 + rng() * 2.5, trunkRadius: 0.42, rotY: Math.floor(rng() * 4) * Math.PI / 2 }));
+    place(out.pits, 5, 32, 25,
+        (p, e) => clear(p, e.radius + 2) && ![...out.boulders, ...out.trees].some(o => near(o, p.x, p.z, (o.radius || 1) + e.radius + 5)) &&
+            !out.pits.some(o => near(o, p.x, p.z, 30)),
+        () => ({ radius: 3 + rng() * 2 }));
+    whole(out.boulders); whole(out.trees); whole(out.pits);
+    out.crates = CRATES;
     return out;
 }
 

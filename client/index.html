@@ -42,6 +42,9 @@
       <div id="health-text">100</div>
     </div>
 
+    <!-- Power-up carried — only on maps with crates -->
+    <div id="power-slot" hidden><span id="power-icon"></span><span id="power-name"></span><kbd>E</kbd></div>
+
     <!-- Speedometer — bottom right -->
     <div id="speedometer">
       <span id="speed-value">0</span>
@@ -74,6 +77,7 @@
     <div id="theme-label"></div>
 
     <!-- Controls hint — bottom left -->
+    <div id="game-sound" class="sound-btns"><button type="button" data-sound="music"></button><button type="button" data-sound="vehicle"></button></div>
     <div id="controls-hint">
       <span>WASD</span> / <span>↑↓←→</span> drive &nbsp;·&nbsp; <span>SPACE</span> drift
     </div>
@@ -120,7 +124,7 @@
   <div id="ctrl-panel-overlay">
     <div id="ctrl-panel-box">
       <div id="ctrl-panel-header">
-        <span id="ctrl-panel-title">🎮 BUTTON LAYOUT</span>
+        <span id="ctrl-panel-title">⚙ SETTINGS</span>
         <button id="ctrl-panel-close">✕</button>
       </div>
 
@@ -152,6 +156,7 @@
         <button id="ctrl-reset-btn">↺ Reset</button>
         <button id="ctrl-gfx-btn">🎨 Graphics: auto</button>
       </div>
+      <div class="ctrl-sound"><button type="button" data-sound="music" data-long></button><button type="button" data-sound="vehicle" data-long></button></div>
     </div>
   </div>
 
@@ -163,6 +168,7 @@
     <header id="menu-brand">
       <h1 id="menu-title">WRECKONING</h1>
       <p id="menu-subtitle">VEHICULAR COMBAT ARENA</p>
+      <div class="sound-btns"><button type="button" data-sound="music"></button><button type="button" data-sound="vehicle"></button></div>
     </header>
 
     <div id="name-section">

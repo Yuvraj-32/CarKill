@@ -6,7 +6,9 @@ import { HUD } from './HUD.js';
 import { Garage } from './Garage.js';
 import { MobileControls } from './MobileControls.js';
 import { AudioManager } from './AudioManager.js';
-import { SERVER, isOutdated, setupBackButton } from './App.js';
+import { setupSoundButtons } from './SoundButtons.js';
+import { toast } from './Graphics.js';
+import { SERVER, startScreenWorks, updateApp, setupBackButton } from './App.js';
 
 let game = null;
 let audioManager = new AudioManager();
@@ -25,10 +27,20 @@ window.addEventListener('DOMContentLoaded', () => {
     hud.buildMapPicker();
     hud.buildVehiclePicker();
     // Who is playing right now, and where (just a hint: fine if it fails)
-    fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (isOutdated(a)) hud.showOutdated(); else hud.showArena(a); }).catch(() => {});
+    let touched = false, asked = 0;
+    for (const e of ['pointerdown', 'keydown']) window.addEventListener(e, () => { touched = true; }, { once: true });
+    const ask = () => {
+        asked = performance.now();
+        fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (game) return; hud.showArena(a); updateApp(a, (u) => { if (!game) hud.showUpdate(u); }, () => !touched && !game); }).catch(() => {});
+    };
+    ask();
     setupBackButton(() => !!game, (text) => { hud.showConnectionStatus('ok', text); });
+    setupSoundButtons(audioManager, toast);
     // Phone locked, or another app in front: be quiet.
-    document.addEventListener('visibilitychange', () => audioManager.pause(document.hidden));
+    document.addEventListener('visibilitychange', () => {
+        audioManager.pause(document.hidden);
+        if (SERVER && !document.hidden && !game && performance.now() - asked > 60000) ask();     // the app was asleep: anything new?
+    });
 
     // Initialize mobile controls on the menu screen too (touch devices only)
     const isTouch = 'ontouchstart' in window || navigator.maxTouchPoints > 0;
@@ -54,4 +66,5 @@ window.addEventListener('DOMContentLoaded', () => {
         const container = document.getElementById('game-container');
         game = new Game(container, playerName, vehicleType, map, audioManager);
     });
+    startScreenWorks();
 });

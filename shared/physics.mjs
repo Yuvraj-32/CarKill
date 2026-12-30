@@ -9,6 +9,7 @@
 import { ARENA_SIZE, ARENA_MARGIN, HALF, RIVER, BRIDGES, RAMPS } from './layout.mjs';
 import { vehicleSpec, wheelLayout } from './vehicles.mjs';
 import { describeCrash } from './crash.mjs';
+import { POWERS, shockPush } from './powers.mjs';
 
 export const TICK_RATE = 60;
 export const DT = 1 / TICK_RATE;
@@ -27,6 +28,7 @@ export const CORNER = { grip: 1.75, heavy: 0.45, use: 0.95 };
 export const KNOCK = { seconds: 0.8, front: 0.45, rear: 0.35, full: 22 };
 const LEVEL = { seconds: 0.8, rise: 0.2, tip: 0.5, right: 6 };     // after two cars touch: how long they are held down, fastest climb (m/s), share of tipping taken out per tick, how fast they pull upright (1/s)
 const SCENERY = 0x0004fffd, BODY = 0x00010004, SHELL = 0x00020002;       // who touches whom: bodies only scenery, shells only shells
+const PLAIN = { accel: 1, speed: 1 };      // no nitro
 const ANTI_ROLL = 0.3;                  // share of the rolling motion taken out every tick
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 
@@ -156,7 +158,7 @@ export class ArenaPhysics {
             v.setWheelSideFrictionStiffness(i, 1.0);
         });
 
-        const car = { id, type, spec: s, body, collider, shell, vehicle: v, input: NEUTRAL, steer: 0, slide: 0, knock: 0, level: 0, flipped: 0, stuck: 0, hops: 0, anchor: { x, z }, enabled: true,
+        const car = { id, type, spec: s, body, collider, shell, vehicle: v, input: NEUTRAL, steer: 0, slide: 0, knock: 0, level: 0, flipped: 0, stuck: 0, hops: 0, boost: 0, anchor: { x, z }, enabled: true,
                       prevVel: { x: 0, y: 0, z: 0 }, wheelBase: s.bodyL * 0.7, fresh: true };
         this.cars.set(id, car);
         this._byCollider.set(collider.handle, car); this._byCollider.set(shell.handle, car);
@@ -177,7 +179,7 @@ export class ArenaPhysics {
         if (!car) return;
         car.body.setTranslation({ x, y, z }, true); car.body.setRotation(yawQuat(yaw), true);
         car.body.setLinvel({ x: 0, y: 0, z: 0 }, true); car.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
-        car.steer = 0; car.slide = 0; car.knock = 0; car.level = 0; car.flipped = 0; car.stuck = 0; car.input = NEUTRAL;
+        car.steer = 0; car.slide = 0; car.knock = 0; car.level = 0; car.flipped = 0; car.stuck = 0; car.boost = 0; car.input = NEUTRAL;
     }
 
     /** Take a wreck out of the simulation (or bring it back). */
@@ -192,6 +194,25 @@ export class ArenaPhysics {
         if (car) car.input = input;
     }
 
+    /** Nitro: stronger and faster for this long. */
+    boost(id, seconds) { const car = this.cars.get(id); if (car) car.boost = seconds; }
+
+    /** Every other car nearby is thrown away from this one. Returns who was hit. spare: ids that are left alone. */
+    shock(id, spare = []) {
+        const from = this.cars.get(id)?.body.translation(), hit = [];
+        if (!from) return hit;
+        for (const car of this.cars.values()) {
+            if (car.id === id || !car.enabled || spare.includes(car.id)) continue;
+            const push = shockPush(from, car.body.translation(), car.spec.mass);
+            if (!push) continue;
+            const v = car.body.linvel();
+            car.body.setLinvel({ x: v.x + push.x, y: Math.max(v.y, POWERS.shock.lift), z: v.z + push.z }, true);
+            car.knock = 1; car.level = 0;                   // sliding, not held to the ground
+            hit.push(car.id);
+        }
+        return hit;
+    }
+
     // ---- Simulation --------------------------------------------------------
 
     _drive(car) {
@@ -201,11 +222,12 @@ export class ArenaPhysics {
         car.speed = speed;
 
         // Engine: full torque low down, constant power above ~40 % of top speed.
-        const knee = s.maxSpeed * 0.4;
+        const nitro = car.boost > 0 ? POWERS.nitro : PLAIN, accel = s.accel * nitro.accel, top = s.maxSpeed * nitro.speed, knee = top * 0.4;
+        car.boost = Math.max(0, car.boost - DT);
         let force = 0, brake = 0;
         if (input.throttle > 0) {
             if (speed < -1) brake = s.brake * input.throttle;
-            else force = s.mass * s.accel * Math.min(1, knee / Math.max(abs, 0.1)) * input.throttle;
+            else force = s.mass * accel * Math.min(1, knee / Math.max(abs, 0.1)) * input.throttle;
         } else if (input.throttle < 0) {
             if (speed > 1) brake = s.brake * -input.throttle;
             else if (speed > -s.maxSpeed * 0.3) force = s.mass * s.accel * 0.55 * input.throttle;
@@ -232,7 +254,7 @@ export class ArenaPhysics {
         // Air drag balances the engine exactly at top speed.
         const total = Math.hypot(vel.x, vel.y, vel.z);
         if (total > 1) {
-            const k = s.mass * s.accel * knee / s.maxSpeed ** 3 * total * DT;
+            const k = s.mass * accel * knee / top ** 3 * total * DT;
             body.applyImpulse({ x: -vel.x * k, y: 0, z: -vel.z * k }, true);
         }
 
@@ -351,7 +373,7 @@ export class ArenaPhysics {
         if (!car) return null;
         const p = car.body.translation(), q = car.body.rotation(), v = car.body.linvel(), w = car.body.angvel();
         return { p: [p.x, p.y, p.z], q: [q.x, q.y, q.z, q.w], v: [v.x, v.y, v.z], w: [w.x, w.y, w.z], steer: car.steer,
-                 grip: [car.slide, car.knock, Math.max(0, car.level), car.stuck, car.flipped, car.hops % 2] };
+                 grip: [car.slide, car.knock, Math.max(0, car.level), car.stuck, car.flipped, car.hops % 2, car.boost] };
     }
 
     setState(id, s) {
@@ -362,7 +384,7 @@ export class ArenaPhysics {
         car.body.setLinvel({ x: s.v[0], y: s.v[1], z: s.v[2] }, true);
         if (s.w) car.body.setAngvel({ x: s.w[0], y: s.w[1], z: s.w[2] }, true);
         car.steer = s.steer;
-        if (s.grip) [car.slide, car.knock, car.level, car.stuck, car.flipped, car.hops] = s.grip;
+        if (s.grip) [car.slide, car.knock, car.level, car.stuck, car.flipped, car.hops, car.boost = 0] = s.grip;
     }
 
     /** Per-wheel visual data: suspension drop from rest pose (m), roll angle, contact. */
