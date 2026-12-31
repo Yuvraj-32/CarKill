@@ -107,6 +107,32 @@ test('a fall gives the kill to the opponent who did the most damage', () => {
     room._spawn(p('V')); hurt('B', 1); p('V').power = 'repair'; room.usePower('V'); assert.equal(p('V').health, p('V').maxHealth); assert.equal(fall('pit').killerId, null, 'repaired to full: nothing to claim');
 });
 
+test('most wanted: the leader pays more the longer they live, and the crown moves on', () => {
+    const room = new GameRoom(); clearLayout(room); for (const id of ['A', 'B', 'C']) room.addPlayer(id, id, 'car');
+    const p = (id) => room.players.get(id), { reward, every, grow, most, kills } = RULES.wanted, news = () => events(room, 'wanted');
+    const wreck = (from, to) => { if (p(to).health <= 0) room._spawn(p(to)); p(to).health = 0; const before = p(from).coins; room._die(p(to), from, from, null, room._pay(p(from), p(to))); return p(from).coins - before; };
+    news(); assert.equal(wreck('A', 'B'), RULES.killReward); assert.equal(room.getWanted(), null, 'one kill is not enough');
+    for (let i = 1; i < kills; i++) wreck('A', 'B');
+    assert.deepEqual(news(), [{ id: 'A', name: 'A', reward }]);
+    for (let i = 0; i < every; i++) room.secondPassed(); assert.deepEqual(news(), [{ id: 'A', name: 'A', reward: reward + grow }]);
+    for (let i = 0; i < 300; i++) room.secondPassed(); assert.equal(room.getWanted().reward, most, 'it stops growing');
+    room.drainMessages(); assert.equal(wreck('C', 'A'), most); assert.equal(p('C').kills, 1);
+    const d = room.drainMessages(); assert.ok(d.find(m => m.event === 'playerDied').data.wanted); assert.deepEqual(room.getWanted(), { id: 'A', name: 'A', reward }, 'still the leader, cheap again');
+    for (let i = 0; i < every; i++) room.secondPassed(); assert.equal(room.getWanted().reward, reward, 'a wreck earns no time');
+    while (p('C').kills < p('A').kills) wreck('C', 'B'); assert.equal(room.getWanted().id, 'A', 'equal: the crown stays');
+    wreck('C', 'B'); assert.equal(room.getWanted().id, 'C'); room.removePlayer('C'); assert.equal(room.getWanted().id, 'A', 'gone: the next one');
+});
+
+test('final minute: every coin counts double, and it ends with the round', () => {
+    const room = new GameRoom(); clearLayout(room); for (const id of ['A', 'B']) room.addPlayer(id, id, 'car'); const a = room.players.get('A'), b = room.players.get('B');
+    const pick = () => { const { p } = room.physics.getState('A'), had = a.coins; room.coins.set('x', { id: 'x', x: p[0], z: p[2], value: 1, expiresAt: Infinity }); room._collectCoins(); return a.coins - had; };
+    while (room.matchTimeLeft > RULES.finalSeconds + 1) room.secondPassed();
+    assert.equal(pick(), 1); room.secondPassed(); assert.equal(pick(), 2); assert.equal(room._pay(a, b), RULES.killReward * 2);
+    room._pay(a, b); room._findWanted(); assert.equal(room._pay(b, a), RULES.wanted.reward * 2);
+    while (!room.secondPassed()); assert.equal(room.finalMinute, false); assert.equal(room.getWanted(), null);
+    room.startNewRound(); assert.equal(room.times, 1); assert.equal(room.getWanted(), null);
+});
+
 test('cheating and junk input cannot move a car faster or crash the server', () => {
     const run = (perTick) => { const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', 'car'); put(room, 'A', 20, 60, Math.PI / 2); let seq = 1;
         for (let i = 0; i < 180; i++) { for (let k = 0; k < perTick; k++) room.queueInputs('A', seq++, [[99, 0]]); room.step(); } return room.physics.getState('A').p[0]; };

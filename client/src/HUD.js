@@ -132,9 +132,25 @@ export class HUD {
         const m = Math.floor(secondsLeft / 60).toString().padStart(2, '0');
         const s = (secondsLeft % 60).toString().padStart(2, '0');
         this.els.matchTimer.textContent = `${m}:${s}`;
-        // Turn red when < 30s
-        this.els.matchTimer.style.color = secondsLeft < 30 ? '#ff4422' : '#ffffff';
     }
+
+    /** The last minute: a red timer, and all coins count double. */
+    setFinal(on, news) {
+        document.body.classList.toggle('final-minute', on);
+        if (on && news) this._note('⏰ FINAL MINUTE<br><small>All coins count double!</small>', '#ff5a3c', true);
+    }
+
+    /** MOST WANTED: { name, reward } or null. news: somebody else has the crown now. */
+    showWanted(w, me, times, news) {
+        const el = document.getElementById('wanted-badge');
+        el.hidden = !w;
+        if (!w) return;
+        el.classList.toggle('me', me);
+        el.innerHTML = `👑 <span>${me ? 'YOU ARE WANTED' : this._escapeHtml(w.name)}</span> <b>🪙 ${w.reward * times}</b>`;
+        if (!news) return;
+        this._note(me ? '👑 YOU ARE MOST WANTED<br><small>Everyone can see you. Stay alive!</small>' : `👑 MOST WANTED<br><small>Wreck ${this._escapeHtml(w.name)} for ${w.reward * times} coins</small>`, '#ffd76a', true);
+    }
+    showBounty(coins) { this._note(`👑 BOUNTY! <b class="cn-dealt">+${coins} 🪙</b>`, '#ffd76a', true); }
 
     showThemeLabel(theme) {
         if (!this.els.themeLabel) return;
@@ -153,6 +169,7 @@ export class HUD {
         this.els.winnerName.textContent = winnerName;
         this.els.winnerKills.textContent = `${kills} ${kills === 1 ? 'KILL' : 'KILLS'}`;
         document.getElementById('winner-drive').textContent = me ? '🏁 Your lap of honour: drive!' : '🔒 Only the winner can drive';
+        clearTimeout(this._nextNews);
         document.body.classList.add('round-over'); document.body.classList.toggle('locked', !me);
         const over = performance.now() + seconds * 1000, note = document.getElementById('winner-next');
         const count = () => { const left = Math.ceil((over - performance.now()) / 1000); note.innerHTML = left > 0 ? `NEXT ROUND STARTS IN <b>${left}</b>` : 'NEXT ROUND IS STARTING…'; };
@@ -194,6 +211,7 @@ export class HUD {
             el.classList.add('bump');
         }
         this._lastCoins = count;
+        if (this.els.deathOverlay.classList.contains('visible')) this._fillShop(count);        // paid while in the shop
     }
 
     // ---- Connection status toast ----
@@ -259,8 +277,13 @@ export class HUD {
         this._note(CRASH_NAMES[type] + part(dealt, 'cn-dealt') + part(taken, 'cn-taken'));
     }
 
-    _note(html, color = null) {
-        const el = this.els.crashNote;
+    /** slow: news, longer on screen; a crash doesn't push it away */
+    _note(html, color = null, slow = false) {
+        const el = this.els.crashNote, now = performance.now();
+        const wait = (this._newsUntil ?? 0) - now;
+        if (wait > 0) { if (slow) { clearTimeout(this._nextNews); this._nextNews = setTimeout(() => this._note(html, color, true), wait + 10); } return; }
+        if (slow) this._newsUntil = now + 1700;
+        el.classList.toggle('slow', slow);
         el.innerHTML = html; el.classList.toggle('power', !!color); el.style.setProperty('--power', color);
         el.classList.remove('show'); void el.offsetWidth;       // restart the animation
         el.classList.add('show');
@@ -340,7 +363,12 @@ export class HUD {
 
     showDeath(killerName, currentCoins) {
         this.els.deathKiller.textContent = 'Eliminated by ' + killerName;
+        this._fillShop(currentCoins);
+        this.els.deathOverlay.classList.add('visible');
+    }
 
+    /** What we have, and what that can buy. */
+    _fillShop(currentCoins) {
         // Update shop coin display
         if (this.els.shopCoinCount) {
             this.els.shopCoinCount.textContent = currentCoins || 0;
@@ -367,8 +395,6 @@ export class HUD {
                 this.selectedShopVehicle = firstUnlocked.dataset.type;
             }
         }
-
-        this.els.deathOverlay.classList.add('visible');
     }
 
     hideDeath() {

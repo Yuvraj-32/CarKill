@@ -78,7 +78,7 @@ io.on('connection', (socket) => {
         console.log(`[Join] ${p.name} (${p.vehicleType}) — ${room.players.size} online`);
         flush();
         socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(), crates: room.getCrates(),
-                              timeLeft: room.matchTimeLeft, state: room.matchState, ending: room.getEnding() });
+                              timeLeft: room.matchTimeLeft, state: room.matchState, ending: room.getEnding(), wanted: room.getWanted() });
         socket.broadcast.emit('playerJoined', room.describe(p));
         io.emit('leaderboard', room.getLeaderboard());
     });

@@ -57,6 +57,17 @@ export class AudioManager {
     /** 'menu' or a map. */
     setSong(id) { this.song = id; this.music?.play(id); }
 
+    /** The final minute: the song runs faster, and doesn't calm down. */
+    setRush(on) { this._rush = on; if (this.music) this.music.pace = on ? 1.18 : 1; }
+
+    /** what: 'wanted' (somebody gets the crown), 'bounty' (we wrecked them) or 'final' (last minute) */
+    playNews(what) {
+        if (!this.ready) return;
+        if (what === 'wanted') this._tones('sawtooth', [[392, 392, 0, 0.12, 0.09], [523, 523, 0.13, 0.12, 0.09], [784, 784, 0.26, 0.45, 0.1]]);
+        if (what === 'bounty') this._tones('sine', [0, 1, 2, 3, 4, 5].map(i => [988 * 1.122 ** i, 988 * 1.122 ** i, i * 0.06, 0.22, 0.2]));
+        if (what === 'final') this._tones('square', [0, 0.24, 0.48].flatMap(t => [[880, 880, t, 0.11, 0.08], [1175, 1175, t + 0.11, 0.11, 0.08]]));
+    }
+
     /** A blow was given or taken: the music gets excited for a while. */
     fight() { this._heat = 14; }
 
@@ -80,7 +91,7 @@ export class AudioManager {
     drive(dt, { type, alive, ratio, gas, slip }, others = []) {
         if (!this.ctx || this.ctx.state === 'suspended') return;
         const t = this.ctx.currentTime;
-        this._heat = Math.max(0, this._heat - dt); this.music.heat = this._heat > 0 ? 1 : 0;
+        this._heat = Math.max(0, this._heat - dt); this.music.heat = this._heat > 0 || this._rush ? 1 : 0;
         if (this.engine?.type !== type) { this.engine?.stop(); this.engine = new Engine(this.ctx, this.sfx, type, this.noise, (e) => this._shift(e)); }
         this.engine.update(dt, alive ? ratio : 0, alive ? gas : 0, alive ? 0.62 : 0);
         const slide = alive ? Math.max(0, Math.min(1, (slip - 2.5) / 7)) * Math.min(1, ratio * 5) : 0, high = 0.9 + 0.25 * ratio + 0.04 * Math.sin(t * 31);

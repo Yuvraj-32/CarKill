@@ -300,6 +300,24 @@ body {
   border: 1px solid rgba(255,255,255,0.1);
 }
 
+/* ---- Final minute, most wanted (Wanted.js) ---- */
+.final-minute #match-timer { color: #ff5a3c; border-color: #ff5a3c; animation: final-beat 1s ease-in-out infinite; }
+.final-minute #match-timer::after { content: '🪙×2'; margin-left: 8px; font-size: 0.6em; letter-spacing: 0; color: #ffd76a; vertical-align: middle; }
+@keyframes final-beat { 0%, 100% { box-shadow: 0 0 0 rgba(255, 70, 40, 0); } 15% { box-shadow: 0 0 18px rgba(255, 70, 40, 0.9); } }
+#wanted-badge {
+  position: absolute; top: 56px; left: 50%; transform: translateX(-50%); z-index: 50;
+  display: flex; align-items: center; gap: 6px; padding: 2px 11px; box-sizing: border-box;
+  background: rgba(24, 17, 2, 0.72); border: 1px solid rgba(255, 215, 106, 0.6); border-radius: 999px;
+  font-size: 13px; font-weight: 800; color: #fff; white-space: nowrap; pointer-events: none;
+}
+#wanted-badge span { max-width: 130px; overflow: hidden; text-overflow: ellipsis; }
+#wanted-badge b { color: #ffd76a; }
+#wanted-badge.me { background: rgba(120, 20, 8, 0.8); }
+#wanted-marker { position: absolute; left: 0; top: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; pointer-events: none; font-size: 20px; line-height: 1; text-shadow: 0 1px 4px #000; }
+#wanted-marker i { font-style: normal; font-size: 17px; color: #ffd76a; }
+#wanted-marker b { margin-top: 2px; font-size: 11px; color: #fff; }
+#wanted-badge[hidden], #wanted-marker[hidden], .round-over #wanted-badge { display: none; }
+
 /* ---- Theme Label ---- */
 #theme-label {
   position: absolute;
@@ -357,7 +375,7 @@ body {
 
 #kill-feed {
   position: absolute;
-  top: 70px;
+  top: 88px;
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -423,6 +441,9 @@ body {
 #btn-power.ready { color: #fff; font-size: 32px; border: 3px solid var(--power); box-shadow: 0 0 16px var(--power); background: rgba(0, 0, 0, 0.6); }
 
 #crash-note.show { animation: crash-note 1.3s ease-out; }
+#crash-note.slow { font-size: min(26px, 5.8vw); }
+#crash-note.slow small { font-size: min(16px, 4.2vw) !important; }
+#crash-note.slow.show { animation-duration: 2.6s; }
 #crash-note .cn-dealt { color: #ffcf4d; }
 #crash-note .cn-taken { color: #ff6b6b; }
 @keyframes crash-note {
@@ -1002,6 +1023,7 @@ body {
 .touch .lb-row:nth-child(n+5):not(.lb-local) { display: none; }
 
 .touch #match-timer { font-size: 22px; letter-spacing: 2px; padding: 4px 12px; }
+.touch #wanted-badge { top: 52px; font-size: 12px; }
 #ctrl-gfx-btn { text-transform: capitalize; white-space: nowrap; }
 .touch #ctrl-done-btn { top: 60px; bottom: auto; }
 
@@ -1009,7 +1031,9 @@ body {
   #ctrl-panel-actions { flex-wrap: wrap; }
   #ctrl-gfx-btn { flex-basis: 100% !important; }
   .touch #leaderboard-panel { top: 66px; right: 15px; }
-  .touch #kill-feed { top: 190px; width: 90vw; }
+  .touch #wanted-badge { top: 180px; }
+  .touch #kill-feed { top: 208px; width: 90vw; }
+  .touch #crash-note.slow { top: max(34%, 246px); }
   .touch #winner-banner { top: 172px; }
 }
 
@@ -1021,6 +1045,7 @@ body {
   #winner-banner { top: 5px; padding: 3px 12px 5px; max-width: 370px; } #winner-name { font-size: 15px; line-height: 1.2; } #winner-crown { font-size: 14px; }
   #winner-notes { font-size: 10px; flex-wrap: nowrap; white-space: nowrap; } #winner-next { margin-top: 0; font-size: 12px; } #winner-next b { font-size: 15px; } #winner-banner #map-vote { margin-top: 2px; }
   #winner-banner .vote-btn { padding: 2px 10px; }
+  #crash-note.slow { top: 39%; }
 
   #death-overlay { justify-content: safe center; padding: 6px 0; gap: 4px; }
   #death-title { font-size: 30px; line-height: 1.1; }

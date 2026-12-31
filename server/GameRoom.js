@@ -31,6 +31,8 @@ export const RULES = {
     coinLifetimeMs: 30000,
     coinPickupRange: 3,       // metres
     killReward: 5,
+    wanted: { kills: 2, reward: 15, every: 30, grow: 5, most: 40 },    // MOST WANTED: the leader, from this many kills; what a wreck pays, and how it grows per so many seconds alive
+    finalSeconds: 60, finalTimes: 2,          // the last minute: all coins count double
     maxQueuedInputs: 12,      // ticks of input kept when a burst arrives after lag
     keepQueuedInputs: 4,
     coastAfterTicks: 30       // no input this long → foot off the pedal
@@ -68,6 +70,7 @@ export class GameRoom {
         this.physics = new ArenaPhysics(RAPIER, this.layout);
         this.matchTimeLeft = RULES.matchSeconds;
         this.matchState = 'playing';    // 'playing' | 'celebrating'
+        this.wanted = null;             // { id, alive: seconds, reward }: the leader, whom everybody can see
         this.ending = null;             // who won, and until when that is celebrated
         this.coins.clear();
         this.crates = (this.layout.crates ?? []).map(({ x, z }) => ({ x, z, power: pickOne(POWER_IDS), backAt: 0 }));
@@ -115,9 +118,11 @@ export class GameRoom {
         if (this.matchState !== 'playing') return false;
         this.matchTimeLeft = Math.max(0, this.matchTimeLeft - 1);
         this._say('matchTimer', { timeLeft: this.matchTimeLeft, state: this.matchState });
+        const w = this.wanted;
+        if (w && this.players.get(w.id).health > 0) this._setReward(++w.alive);
         if (this.matchTimeLeft > 0) return false;
 
-        this.matchState = 'celebrating';
+        this.matchState = 'celebrating'; this.wanted = null;
         let winner = null;
         for (const p of this.players.values()) if (!winner || p.kills > winner.kills) winner = p;
         if (winner && winner.health <= 0) { this._spawn(winner); this._say('playerRespawned', this.describe(winner)); }      // no lap of honour in a wreck
@@ -180,6 +185,7 @@ export class GameRoom {
         this.physics.removeCar(id);
         for (const key of this._hitCooldowns.keys()) if (key.includes(id)) this._hitCooldowns.delete(key);
         this.crew.forget(id);
+        this._findWanted();
         if (!p.bot) this.school?.leave(id);
         if (!p.bot && !this.people) this.crew.dismiss();        // nobody left to play with
         return p;
@@ -280,8 +286,8 @@ export class GameRoom {
         this.crew.hit(attacker, victim, type, damage, attackerDamage);
 
         const dead = [[attacker, victim], [victim, attacker]].filter(([, to]) => to.health <= 0);   // a head-on can wreck both, and then both score
-        for (const [from] of dead) { from.kills++; from.coins += RULES.killReward; }
-        for (const [from, to] of dead) this._die(to, from.id, from.name);
+        const paid = dead.map(([from, to]) => this._pay(from, to));
+        dead.forEach(([from, to], i) => this._die(to, from.id, from.name, null, paid[i]));
     }
 
     _hurt(p, from, damage) {
@@ -298,7 +304,7 @@ export class GameRoom {
         p.health = 0;
         const thrower = p.thrownBy && this.tick <= p.thrownBy.until && this.players.get(p.thrownBy.id);
         const by = thrower || this._mostDamage(p);         // thrown in by a shockwave, or else: jumping in is no way out, whoever hurt this car most gets the wreck
-        if (by) { by.kills++; by.coins += RULES.killReward; this._die(p, by.id, by.name, type); return; }
+        if (by) { this._die(p, by.id, by.name, type, this._pay(by, p)); return; }
         this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);
     }
 
@@ -309,12 +315,45 @@ export class GameRoom {
         return best;
     }
 
-    _die(victim, killerId, killerName, hazard = null) {
+    // ---- Most wanted, final minute -----------------------------------------
+
+    get finalMinute() { return this.matchState === 'playing' && this.matchTimeLeft <= RULES.finalSeconds; }
+    /** What a coin counts now. */
+    get times() { return this.finalMinute ? RULES.finalTimes : 1; }
+
+    /** A kill for `from`. Returns the coins it paid. */
+    _pay(from, victim) {
+        const paid = (this.wanted?.id === victim.id ? this.wanted.reward : RULES.killReward) * this.times;
+        from.kills++; from.coins += paid;
+        return paid;
+    }
+
+    /** The one with the most kills; equal → whoever had the crown keeps it. */
+    _findWanted() {
+        if (this.matchState !== 'playing') return;
+        let best = this.wanted && this.players.get(this.wanted.id);
+        for (const p of this.players.values()) if (!best || p.kills > best.kills) best = p;
+        if (!best || best.kills < RULES.wanted.kills) best = null;
+        if ((best?.id ?? null) === (this.wanted?.id ?? null)) return;
+        this.wanted = best && { id: best.id, alive: 0, reward: RULES.wanted.reward };
+        this._say('wanted', this.getWanted());
+    }
+    _setReward(alive) {
+        const w = this.wanted, { reward, every, grow, most } = RULES.wanted, now = Math.min(most, reward + grow * Math.floor(alive / every));
+        w.alive = alive;
+        if (now !== w.reward) { w.reward = now; this._say('wanted', this.getWanted()); }
+    }
+    getWanted() { return this.wanted && { id: this.wanted.id, name: this.players.get(this.wanted.id).name, reward: this.wanted.reward }; }
+
+    _die(victim, killerId, killerName, hazard = null, paid = 0) {
         victim.deaths++;
+        const wanted = this.wanted?.id === victim.id;
+        if (wanted) this._setReward(0);                     // the next life starts cheap again
         this.crew.died(victim.id, killerId); this.crew.lose(victim.id);
         const { p } = this.physics.getState(victim.id);
         this.physics.setEnabled(victim.id, false);
-        this._say('playerDied', { killerId, killerName, victimId: victim.id, victimName: victim.name, hazard, at: p.map(r2) });
+        this._say('playerDied', { killerId, killerName, victimId: victim.id, victimName: victim.name, hazard, at: p.map(r2), paid, wanted });
+        this._findWanted();
         this._dropCoins(p[0], p[2]);
         this._say('leaderboard', this.getLeaderboard());
     }
@@ -342,7 +381,7 @@ export class GameRoom {
             if (p.health <= 0) continue;
             const { p: pos } = this.physics.getState(p.id);
             let got = 0;
-            for (const [id, c] of this.coins) if (Math.hypot(pos[0] - c.x, pos[2] - c.z) < RULES.coinPickupRange) { this.coins.delete(id); gone.push(id); got += c.value; }
+            for (const [id, c] of this.coins) if (Math.hypot(pos[0] - c.x, pos[2] - c.z) < RULES.coinPickupRange) { this.coins.delete(id); gone.push(id); got += c.value * this.times; }
             if (got) { p.coins += got; this._say('coinCollected', { coins: p.coins }, p.id); }
         }
         if (gone.length) this._say('coinsRemoved', gone);
@@ -398,7 +437,7 @@ export class GameRoom {
             this.crew.hit(p, o, 'shock', damage, 0);
             if (o.health <= 0) dead.push(o);
         }
-        for (const o of dead) { p.kills++; p.coins += RULES.killReward; this._die(o, p.id, p.name); }
+        for (const o of dead) this._die(o, p.id, p.name, null, this._pay(p, o));
     }
 
     getCrates() { return this.crates.map(c => c.power); }

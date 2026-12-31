@@ -54,7 +54,7 @@ export class Music {
         this.out = ctx.createGain(); this.out.gain.value = 0; this.out.connect(out);
         this.bus = ctx.createGain(); this.bus.connect(this.out);            // one song; replaced when the song changes
         this.toRoom = ctx.createGain(); this.toRoom.gain.value = 0.5; this.out.connect(this.toRoom).connect(room);
-        this.id = null; this.heat = 0; this.on = false; this._step = 0; this._at = 0; this._timer = null;
+        this.id = null; this.heat = 0; this.pace = 1; this.on = false; this._step = 0; this._at = 0; this._timer = null;
     }
 
     /** Change the song: the old one fades out under the first notes of the new one. */
@@ -80,7 +80,7 @@ export class Music {
     /** Write all notes of the next `ahead` seconds. */
     fill(ahead) {
         if (!this.song) return;
-        const { ctx } = this, sixteenth = 15 / this.song.bpm, now = ctx.currentTime;
+        const { ctx } = this, sixteenth = 15 / (this.song.bpm * this.pace), now = ctx.currentTime;
         if (this._at < now - 0.2) this._at = now + 0.05;            // the page was asleep: don't play everything at once
         while (this._at < now + ahead) { this._write(this._step++, this._at, sixteenth); this._at += sixteenth; }
     }

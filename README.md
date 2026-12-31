@@ -21,6 +21,9 @@
   it counts as your vote for the next round
 - River or pit: an instant wreck and one point less. If opponents had damaged you, the one who did the most damage gets the kill;
   a car thrown in by a shockwave counts for whoever used it
+- MOST WANTED: the leader (from 2 kills) wears a crown and everybody can see where they are. Wrecking them pays 15 coins, 5 more
+  for every 30 seconds they stay alive, 40 at most (`RULES.wanted`)
+- Final minute: all coins count double and the music speeds up
 - Three kinds of crash: a head-on hurts both cars (the faster one more), a rear hit hurts the car in front
   more, and a hit in the side hurts most. Speed and weight count too
 - Handbrake (Space, or DRIFT on a phone) for sliding around corners

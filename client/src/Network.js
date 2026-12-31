@@ -4,7 +4,7 @@
 import { SERVER } from './App.js';
 
 const EVENTS = ['thoughts', 'init', 'playerJoined', 'playerLeft', 'playerRespawned', 'playerDied', 'hit', 'snap', 'leaderboard',
-    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes', 'crate', 'power', 'banked'];
+    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes', 'crate', 'power', 'banked', 'wanted'];
 
 const WAKING = 'Waking up the server — this can take a minute…';
 

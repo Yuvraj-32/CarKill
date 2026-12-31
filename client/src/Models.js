@@ -29,6 +29,8 @@ const loadOnce = (file) => {
 /** Everything each game needs: the scenery, and the car as a stand-in for vehicles still on their way. */
 export const loadModels = () => loading ??= Promise.all([load(FILES.slice(1)), loadOnce('car')]);
 export const loadVehicle = loadOnce;
+/** For the MOST WANTED (Wanted.js): fetched the first time there is one. */
+export const loadCrown = () => loadOnce('crown');
 export const hasVehicle = (type) => models.has(type + '_body');
 /** The extra models a map needs. Fetched only when that map comes up, to keep the first load small. */
 export const loadMapModels = (theme) => theme === 'city' || theme === 'toy' ? loadOnce(theme) : Promise.resolve();

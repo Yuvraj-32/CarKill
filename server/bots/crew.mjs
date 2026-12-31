@@ -17,7 +17,8 @@ export const BOTS = {
     reactionTicks: 6,                   // 0.1 s, as in training, between deciding and doing
     respawnSeconds: [3, 6],
     crates: { far: 70, foeFar: 40, useAfter: 0.8, swapAfter: 8 },     // m to a crate worth fetching; no opponent nearer than this; s before a new power-up is used; s after which another kind is better
-    preferPeople: 0.6                   // a person counts as this much closer than a bot
+    preferPeople: 0.6,                  // a person counts as this much closer than a bot
+    preferWanted: 0.6                   // and so does the MOST WANTED
 };
 const EVERY = Math.round(SENSES.everySeconds * TICK_RATE), pick = (l) => l[Math.floor(Math.random() * l.length)];
 
@@ -84,7 +85,7 @@ export class Crew {
             t.look(layout, me, foe.health > 0 && !this.room.isLoading(foe) ? this._view(foe) : null);
             const f = foeOf({ me, t });
             if (!f) continue;
-            const far = f.d * (foe.bot ? 1 : BOTS.preferPeople) * (foe.id === b.target ? 0.6 : 1) * (f.visible ? 1 : 1.5);     // stay with one unless another is much closer
+            const far = f.d * (foe.bot ? 1 : BOTS.preferPeople) * (foe.id === this.room.wanted?.id ? BOTS.preferWanted : 1) * (foe.id === b.target ? 0.6 : 1) * (f.visible ? 1 : 1.5);     // stay with one unless another is much closer
             if (far < least) { least = far; best = foe.id; }
         }
         b.target = best;

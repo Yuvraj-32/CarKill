@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { World } from './World.js';
 import { Car } from './Car.js';
+import { Wanted } from './Wanted.js';
 import { loadModels, loadMapModels, loadVehicle, hasVehicle } from './Models.js';
 import { Network } from './Network.js';
 import { HUD } from './HUD.js';
@@ -59,6 +60,7 @@ export class Game {
         this.particles = new ParticleSystem(this.scene);
         window.particleSystem = this.particles;
         this.marks = new Marks(this.scene);
+        this.wanted = new Wanted(this.scene);
 
         this.hud = new HUD();
         this.hud.show();
@@ -187,8 +189,8 @@ export class Game {
             d.players.forEach(p => this._placePlayer(p));
             this.particles.clearAllCoins();
             d.coins.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value));
-            this.hud.updateMatchTimer(d.timeLeft);
             this._endOver();
+            this._time(d.timeLeft, true); this._setWanted(d.wanted ?? null);
             if (d.ending) this._end(d.ending);
             this._waiting.splice(0).forEach(fn => fn());
             if (!this._looping) {
@@ -228,7 +230,8 @@ export class Game {
         on('coinCollected', ({ coins }) => { this.hud.updateCoins(this.coins = coins); this.audio?.playCoin(); });
         on('coinsSpawned', (list) => list.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value)));
         on('coinsRemoved', (ids) => this.particles.removeCoins(ids));
-        on('matchTimer', (d) => this.hud.updateMatchTimer(d.timeLeft));
+        on('matchTimer', (d) => this._time(d.timeLeft));
+        on('wanted', (w) => this._setWanted(w, true));
         on('matchEnd', (d) => this._end(d));
         on('votes', (votes) => this.hud.updateVotes(votes));
         on('roundReset', async (d) => {
@@ -239,15 +242,35 @@ export class Game {
             this.particles.clearAllCoins();
             this._startMap(d.map, d.crates);
             d.players.forEach(p => this._placePlayer(p));
+            this._setWanted(null);
             this._waiting.splice(0).forEach(fn => fn());
         });
+    }
+
+    /** Seconds left. The last minute is special (RULES.finalSeconds). */
+    _time(left, joined = false) {
+        this.hud.updateMatchTimer(left);
+        const final = left > 0 && left <= 60;
+        if (final === !!this._final) return;
+        this._final = final;
+        this.hud.setFinal(final, !joined); this.audio?.setRush(final);
+        if (final && !joined) this.audio?.playNews('final');
+        this._setWanted(this._wantedNow);                       // the reward doubles too
+    }
+
+    /** Somebody has the crown, their reward grew, or (null) nobody has it. */
+    _setWanted(w, news = false) {
+        const other = !!w && w.id !== this._wantedNow?.id;
+        this._wantedNow = w; this.wanted.set(w?.id ?? null);
+        this.hud.showWanted(w, w?.id === this.network.id, this._final ? 2 : 1, news && other);
+        if (news && other) this.audio?.playNews('wanted');
     }
 
     // ---- The end of a round: the winner drives a lap of honour, everybody else watches
 
     _end(d) {
         const car = this.cars[d.winnerId] ?? null, me = d.winnerId === this.network.id;
-        this._endOver();
+        this._endOver(); this._time(0); this._setWanted(null);
         this._celebrated = car; this.ending = true;
         this.sim.physics.lockAllBut(d.winnerId);
         this.hud.hideDeath();
@@ -397,6 +420,7 @@ export class Game {
     _onPlayerDied(d) {
         const fell = d.killerId && d.hazard;          // fell, but an opponent had hurt them and gets the point
         this.hud.addKill(d.killerName, d.victimName, fell ? (d.hazard === 'river' ? '🌊' : '💀') : '💥');
+        if (d.wanted && d.killerId === this.network.id) { this.hud.showBounty(d.paid); this.audio?.playNews('bounty'); }
         const car = this.cars[d.victimId], at = new THREE.Vector3().fromArray(d.at);
         at.y = Math.max(at.y, 0) + 0.6;
         if (d.hazard) this.particles.spawnBlast(at, 1.8); else { this.particles.spawnExplosion(at); if (at.y < 1.2 && Math.abs(at.z - 150) > 14) this.marks.scorch(at.x, at.z, 3.4 + Math.random()); }
@@ -478,6 +502,8 @@ export class Game {
         // 3. Everything around them
         if (this.party && this._celebrated) this.party.update(delta, this._celebrated.group.position);
         this._updateCamera(delta);
+        this.camera.updateMatrixWorld();
+        this.wanted.update(delta, this.cars, this.camera, this.network.id, this.isDead || this.ending);
         this.particles.update(delta);
         this.marks.update(delta);
         this.crates?.update(delta);
