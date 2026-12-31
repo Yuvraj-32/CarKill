@@ -11,17 +11,21 @@ import { MAP_IDS, validMap } from '../shared/maps.mjs';
 import { POWERS, POWER_IDS, CRATE } from '../shared/powers.mjs';
 import { VEHICLES, START_VEHICLE, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
 import { CRASH, crashDamage } from '../shared/crash.mjs';
+import { wear } from '../shared/looks.mjs';
 import { Crew } from './bots/crew.mjs';
 
 await RAPIER.init();
 
-const COLORS = ['#e74c3c', '#3498db', '#2ecc71', '#f39c12', '#9b59b6', '#e67e22', '#1abc9c', '#fd79a8', '#00cec9', '#6c5ce7'];
 const pickOne = (list) => list[Math.floor(Math.random() * list.length)];
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const r2 = (v) => Math.round(v * 100) / 100, r3 = (v) => Math.round(v * 1000) / 1000, r4 = (v) => Math.round(v * 1e4) / 1e4;
 
+/** How a bot celebrates. */
+const DONUTS = cleanInput({ throttle: 0.6, steer: 1, hand: 0 });
+
 export const RULES = {
     matchSeconds: 10 * 60,
+    celebrateSeconds: 12,     // the winner's lap of honour before the next round
     spawnProtectionMs: 2000,
     loadingProtectionMs: 10000,       // at most this long for someone whose screen is still loading
     coinLifetimeMs: 30000,
@@ -34,8 +38,9 @@ export const RULES = {
 
 export class GameRoom {
     /** bots: how many computer drivers join as soon as a person plays. */
-    constructor({ bots = 0, school = null } = {}) {
+    constructor({ bots = 0, school = null, bank = null } = {}) {
         this.school = school;           // bots/school.mjs: learning from people, or null
+        this.bank = bank;               // bank.mjs: coins kept between rounds, or null
         this.crew = new Crew(this, bots, school);
         this.players = new Map();       // socket id → player
         this.coins = new Map();         // coin id → { id, x, z, value, expiresAt }
@@ -63,6 +68,7 @@ export class GameRoom {
         this.physics = new ArenaPhysics(RAPIER, this.layout);
         this.matchTimeLeft = RULES.matchSeconds;
         this.matchState = 'playing';    // 'playing' | 'celebrating'
+        this.ending = null;             // who won, and until when that is celebrated
         this.coins.clear();
         this.crates = (this.layout.crates ?? []).map(({ x, z }) => ({ x, z, power: pickOne(POWER_IDS), backAt: 0 }));
         this._hitCooldowns = new Map();
@@ -114,23 +120,46 @@ export class GameRoom {
         this.matchState = 'celebrating';
         let winner = null;
         for (const p of this.players.values()) if (!winner || p.kills > winner.kills) winner = p;
-        this._say('matchEnd', { winnerId: winner?.id ?? null, winnerName: winner?.name ?? 'No one', kills: winner?.kills ?? 0, votes: this.countVotes() });
+        if (winner && winner.health <= 0) { this._spawn(winner); this._say('playerRespawned', this.describe(winner)); }      // no lap of honour in a wreck
+        this.physics.lockAllBut(winner?.id ?? null);
+        this.ending = { winnerId: winner?.id ?? null, winnerName: winner?.name ?? 'No one', kills: winner?.kills ?? 0, until: Date.now() + RULES.celebrateSeconds * 1000 };
+        this._say('matchEnd', this.getEnding());
+        this._payIn();
         return true;
+    }
+
+    /** For browsers: who won and how many seconds are left to celebrate; null while the round is on. */
+    getEnding() {
+        if (!this.ending) return null;
+        const { until, ...who } = this.ending;
+        return { ...who, seconds: Math.max(0, Math.round((until - Date.now()) / 100) / 10), votes: this.countVotes() };
+    }
+
+    /** The round is over: what people have left goes into their purse. */
+    _payIn() {
+        if (!this.bank) return;
+        for (const p of this.players.values()) {
+            if (p.bot || !p.coins) continue;
+            p.purse = this.bank.add(p.purse, p.coins);
+            this._say('banked', { save: this.bank.save(p.purse), added: p.coins }, p.id);
+        }
     }
 
     // ---- Players -----------------------------------------------------------
 
-    /** `map`: the arena they picked. An empty room switches to it at once; otherwise it is a vote. */
-    addPlayer(id, name, vehicleType, map = null, bot = false) {
+    /** `map`: the arena they picked. An empty room switches to it at once; otherwise it is a vote. `save`, `looks`: their purse (bank.mjs) and what they want to wear. */
+    addPlayer(id, name, vehicleType, map = null, bot = false, { save, looks } = {}) {
         this.removePlayer(id);
         const vote = validMap(map);
         if (!this.players.size && (vote || this.matchState !== 'playing')) this._newMap(vote);
         const type = validVehicle(vehicleType);
         const p = {
-            id, name, vehicleType: type, color: pickOne(COLORS),
+            id, name, vehicleType: type,
             health: 0, maxHealth: vehicleSpec(type).maxHealth, kills: 0, deaths: 0, coins: 0,
             invulnerableUntil: 0, loadingUntil: 0, life: 0, queue: [], lastSeq: -1, idleTicks: 0, vote, bot, power: null, shieldUntil: 0
         };
+        if (this.bank && !bot) p.purse = this.bank.open(save);
+        p.looks = wear(looks, p.purse?.own ?? []);
         this.players.set(id, p);
         this._spawn(p);
         if (!bot) this.crew.fill();
@@ -173,7 +202,7 @@ export class GameRoom {
     /** Respawn after death, optionally buying another vehicle. */
     respawn(id, wantedType) {
         const p = this.players.get(id);
-        if (!p || p.health > 0) return false;
+        if (!p || p.health > 0 || this.ending) return false;
         const type = Object.hasOwn(VEHICLES, wantedType) ? wantedType : p.vehicleType;
         const cost = VEHICLES[type].price;
         if (p.coins < cost) return false;
@@ -204,7 +233,7 @@ export class GameRoom {
         this.tick++;
         for (const p of this.players.values()) {
             if (p.bot) {
-                const input = this.crew.input(p);
+                const input = this.ending ? DONUTS : this.crew.input(p);
                 p.throttle = input.throttle; p.steer = input.steer; p.hand = input.hand;
                 this.physics.setInput(p.id, input);
                 continue;
@@ -220,7 +249,7 @@ export class GameRoom {
         const { impacts, hazards } = this.physics.step();
         for (const hit of impacts) if (hit.b) this._resolveHit(hit);
         for (const h of hazards) this._hazardDeath(h);
-        if (this.tick % 6 === 0) { this._collectCoins(); this._collectCrates(); }
+        if (this.tick % 6 === 0 && !this.ending) { this._collectCoins(); this._collectCrates(); }
     }
 
     /** Two cars met: shared/crash.mjs says who is hurt and how much. */
@@ -256,7 +285,7 @@ export class GameRoom {
     _hazardDeath({ id, type }) {
         const p = this.players.get(id);
         if (!p || p.health <= 0) return;
-        if (this.isLoading(p)) { this._spawn(p); this._say('playerRespawned', this.describe(p)); return; }     // pushed in before its driver could see anything
+        if (this.isLoading(p) || this.ending) { this._spawn(p); this._say('playerRespawned', this.describe(p)); return; }     // pushed in before its driver could see anything, or while celebrating
         if (p.kills > 0) p.kills--;
         p.health = 0;
         this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);
@@ -343,7 +372,7 @@ export class GameRoom {
 
     /** Everything about one player (sent on join / respawn / new round). */
     describe(p) {
-        return { id: p.id, name: p.name, color: p.color, vehicleType: p.vehicleType, health: p.health, maxHealth: p.maxHealth,
+        return { id: p.id, name: p.name, looks: p.looks, vehicleType: p.vehicleType, health: p.health, maxHealth: p.maxHealth,
                  kills: p.kills, coins: p.coins, life: p.life, state: this.physics.getState(p.id) };
     }
     describePlayers() { return [...this.players.values()].map(p => this.describe(p)); }

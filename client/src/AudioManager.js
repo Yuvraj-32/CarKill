@@ -140,6 +140,44 @@ export class AudioManager {
         if (what === 'shock') { this._tones('sine', [[170, 32, 0, 0.7, v * 2.6]]); this._hiss(0.6, 'lowpass', 1400, v * 2.4, { to: 200, hall: 0.6 }); }
     }
 
+    /** A row of LOOKS.win for this long: its tune, going up a key half-way, and the noise of its bursts. The music is held back meanwhile. A new one stops the last. */
+    playWin({ wave, notes, beats, every, hit, ring = false }, seconds = every) {
+        this.stopWin();
+        if (!this.ready) return;
+        const c = this.ctx, now = c.currentTime + 0.03, low = c.createBiquadFilter(), out = c.createGain(), rounds = Math.max(1, Math.round(seconds / every));
+        low.type = 'lowpass'; low.frequency.value = ring ? 6000 : 2600; low.Q.value = 0.8; out.gain.value = 0.42; low.connect(out); this._send(out, 0.45);
+        for (let r = 0; r < rounds; r++) for (const [together, at, length] of notes) for (const f of together) for (const detune of ring ? [0] : [-6, 6]) {
+            const o = c.createOscillator(), g = c.createGain(), t = now + r * every + at, loud = (ring ? 0.8 : wave === 'square' ? 0.3 : 0.5) / Math.sqrt(together.length);
+            o.type = wave; o.detune.value = detune; o.frequency.value = f * (r >= 2 ? 1.1225 : 1);
+            g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(loud, t + 0.012);
+            if (ring) g.gain.exponentialRampToValueAtTime(0.001, t + length); else { g.gain.setValueAtTime(loud, t + Math.max(0.02, length - 0.05)); g.gain.linearRampToValueAtTime(0, t + length); }
+            o.connect(g).connect(low); o.start(t); o.stop(t + length + 0.02);
+        }
+        this._into = out;
+        for (let r = 0; r < rounds; r++) for (const b of beats) this._burst(hit, r * every + b);
+        this._into = null;
+        const m = this.musicOut.gain, end = rounds * every; m.cancelScheduledValues(now); m.setTargetAtTime(LEVEL.music * 0.2, now, 0.06); m.setTargetAtTime(LEVEL.music, now + end, 0.5);
+        const done = setTimeout(() => { out.disconnect(); this._win = null; }, (end + 1) * 1000);
+        this._win = () => { clearTimeout(done); out.disconnect(); this._win = null; m.cancelScheduledValues(0); m.setTargetAtTime(LEVEL.music, c.currentTime, 0.3); };
+    }
+    stopWin() { this._win?.(); }
+
+    /** The noise of one burst of a celebration, `at` seconds from now. */
+    _burst(hit, at) {
+        const r = Math.random();
+        if (hit === 'pop') { this._hiss(0.07, 'bandpass', 1500 + r * 900, 1.5, { delay: at, q: 1.2 }); for (let i = 0; i < 6; i++) this._hiss(0.03, 'highpass', 5000, 0.16, { delay: at + 0.08 + Math.random() * 0.4 }); }
+        if (hit === 'chime') this._tones('sine', [2093, 2637, 3136, 4186].map((f, i) => [f, f, at + i * 0.045, 0.45, 0.11]));
+        if (hit === 'boom') {
+            this._tones('sine', [[700 + r * 300, 2100 + r * 500, Math.max(0, at - 0.38), 0.36, 0.09], [120, 34, at, 0.5, 1.1]]);
+            this._hiss(0.5, 'lowpass', 2400, 0.9, { delay: at, to: 200 }); for (let i = 0; i < 8; i++) this._hiss(0.025, 'bandpass', 3500 + Math.random() * 3000, 0.3, { delay: at + 0.2 + Math.random() * 0.6, q: 3 });
+        }
+        if (hit === 'whoosh') { this._hiss(0.6, 'bandpass', 260, 1.7, { delay: at, to: 1500, q: 0.7 }); this._tones('sine', [[80, 40, at, 0.4, 0.7]]); }
+        if (hit === 'zap') {
+            for (let i = 0; i < 6; i++) this._tones('sawtooth', [[1800 + Math.random() * 2600, 90 + Math.random() * 200, at + i * 0.035, 0.05, 0.22]]);
+            this._hiss(0.12, 'highpass', 2500, 0.8, { delay: at }); this._hiss(0.9, 'lowpass', 500, 1.3, { delay: at + 0.05, to: 60 });
+        }
+    }
+
     /** force: 0 (a scrape) … 1 (full speed): a thud, bending metal, and glass when it is hard. */
     playCrash(force = 0.5) {
         if (!this.ready) return;
@@ -181,6 +219,7 @@ export class AudioManager {
     }
 
     _send(node, hall) {
+        if (this._into) { node.connect(this._into); return; }       // part of something that can be stopped as a whole
         node.connect(this.sfx);
         if (hall > 0) { const h = this.ctx.createGain(); h.gain.value = hall; node.connect(h).connect(this.hall); }
     }

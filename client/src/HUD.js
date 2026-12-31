@@ -146,11 +146,18 @@ export class HUD {
     // ---- Winner Banner ----
 
     /** @param onVote called with a map id when the player picks one for the next round */
-    showWinnerBanner(name, kills, votes, myVote, onVote) {
+    /** d: GameRoom.getEnding(). me: we are the winner. */
+    showWinnerBanner({ winnerName, kills, votes, seconds = 10 }, me, myVote, onVote) {
         if (!this.els.winnerBanner) return;
-        this.els.winnerName.textContent = name;
-        this.els.winnerKills.textContent = `${kills} KILLS`;
-        this.els.mapVote.innerHTML = MAP_IDS.map(id => `<button class="vote-btn" data-map="${id}">${MAPS[id].icon} ${MAPS[id].name}<b></b></button>`).join('');
+        document.getElementById('winner-bank').hidden = true;
+        this.els.winnerName.textContent = winnerName;
+        this.els.winnerKills.textContent = `${kills} ${kills === 1 ? 'KILL' : 'KILLS'}`;
+        document.getElementById('winner-drive').textContent = me ? '🏁 Your lap of honour: drive!' : '🔒 Only the winner can drive';
+        document.body.classList.add('round-over'); document.body.classList.toggle('locked', !me);
+        const over = performance.now() + seconds * 1000, note = document.getElementById('winner-next');
+        const count = () => { const left = Math.ceil((over - performance.now()) / 1000); note.innerHTML = left > 0 ? `NEXT ROUND STARTS IN <b>${left}</b>` : 'NEXT ROUND IS STARTING…'; };
+        clearInterval(this._counting); this._counting = setInterval(count, 100); count();
+        this.els.mapVote.innerHTML = MAP_IDS.map(id => `<button class="vote-btn" data-map="${id}" title="${MAPS[id].name}" aria-label="${MAPS[id].name}">${MAPS[id].icon}<span> ${MAPS[id].name}</span><b></b></button>`).join('');
         const buttons = this.els.mapVote.querySelectorAll('.vote-btn');
         const mark = (map) => buttons.forEach(b => b.classList.toggle('selected', b.dataset.map === map));
         buttons.forEach(b => { b.onclick = () => { mark(b.dataset.map); this._saveMap(b.dataset.map); onVote(b.dataset.map); }; });
@@ -159,13 +166,19 @@ export class HUD {
         this.els.winnerBanner.classList.add('visible');
     }
 
+    /** What was left of our coins has gone into the purse (Purse.js). */
+    showBanked(added, total) {
+        const el = document.getElementById('winner-bank');
+        el.hidden = false; el.textContent = `🪙 +${added} kept · you have ${total}`;
+    }
+
     updateVotes(votes) {
         this.els.mapVote.querySelectorAll('.vote-btn').forEach(b => { b.lastElementChild.textContent = votes?.[b.dataset.map] || ''; });
     }
 
     hideWinnerBanner() {
-        if (!this.els.winnerBanner) return;
-        this.els.winnerBanner.classList.remove('visible');
+        clearInterval(this._counting); document.body.classList.remove('round-over', 'locked');
+        this.els.winnerBanner?.classList.remove('visible');
     }
 
     // ---- Coins ----

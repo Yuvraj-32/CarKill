@@ -8,10 +8,11 @@ import express from 'express';
 import compression from 'compression';
 import { Server } from 'socket.io';
 import { START_VEHICLE } from '../shared/vehicles.mjs';
-import { GameRoom, TICK_RATE } from './GameRoom.js';
+import { GameRoom, TICK_RATE, RULES } from './GameRoom.js';
 import { School } from './bots/school.mjs';
 import { PROTOCOL, SHELL, APK_URL } from '../shared/version.mjs';
 import { appBundle } from './appBundle.mjs';
+import { openBank } from './bank.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const app = express();
@@ -29,7 +30,8 @@ const io = new Server(server, { cors: { origin: '*' } });
 const learn = process.env.LEARN ? process.env.LEARN === '1' : process.env.NODE_ENV !== 'production';
 const school = learn ? new School(path.join(ROOT, 'data', 'people')) : null;
 if (school) console.log(`[School] ${school.lessons.count} clashes learned from, ${school.minutes} minutes of driving saved`);
-const room = new GameRoom({ school, bots: Math.max(0, Math.min(2, Number(process.env.BOTS ?? 2) || 0)) });      // BOTS=0, 1 or 2
+const bank = openBank(ROOT);
+const room = new GameRoom({ school, bank, bots: Math.max(0, Math.min(2, Number(process.env.BOTS ?? 2) || 0)) });      // BOTS=0, 1 or 2
 
 // The Android app fetches its game files from here when they have changed.
 let bundle = null;
@@ -43,7 +45,17 @@ app.get(/^\/app\/files\/(.+)$/, (req, res) => {
 });
 
 // What the start screen shows: who is playing, and where. The Android app asks from another address.
-app.get('/arena', (_req, res) => res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ app: bundle?.version, shell: SHELL, apk: APK_URL, protocol: PROTOCOL, players: room.people, theme: room.map.theme, learning: !!school }));
+app.get('/arena', (_req, res) => res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' }).json({ app: bundle?.version, shell: SHELL, apk: APK_URL, protocol: PROTOCOL, players: room.people, theme: room.map.theme, learning: !!school, bank: !!bank }));
+
+// The garage: look into a purse, or buy something. Text, not JSON: then a browser needs no extra question first (CORS).
+app.post('/bank', express.text({ limit: '8kb' }), (req, res) => {
+    res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+    if (!bank) return res.sendStatus(404);
+    let ask;
+    try { ask = JSON.parse(req.body); } catch { return res.sendStatus(400); }
+    const purse = bank.open(ask?.save), { purse: now, ok } = ask?.buy === undefined ? { purse, ok: true } : bank.buy(purse, ask.buy);
+    res.json({ ok, save: bank.save(now) });
+});
 app.use(express.static(path.join(ROOT, 'client')));
 
 /** Drop an event that arrives sooner than minMs after the last accepted one. */
@@ -61,12 +73,12 @@ io.on('connection', (socket) => {
     socket.on('playerJoin', (data) => {
         if (tooSoon(socket, 'join', 1000)) return;
         const raw = typeof data?.name === 'string' ? data.name.trim() : '';
-        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', START_VEHICLE, data?.map);
+        const p = room.addPlayer(socket.id, raw.slice(0, 20) || 'Anonymous', START_VEHICLE, data?.map, false, { save: data?.save, looks: data?.looks });
         room.waitFor(p.id);
         console.log(`[Join] ${p.name} (${p.vehicleType}) — ${room.players.size} online`);
         flush();
         socket.emit('init', { map: room.map, players: room.describePlayers(), coins: room.getCoins(), crates: room.getCrates(),
-                              timeLeft: room.matchTimeLeft, state: room.matchState });
+                              timeLeft: room.matchTimeLeft, state: room.matchState, ending: room.getEnding() });
         socket.broadcast.emit('playerJoined', room.describe(p));
         io.emit('leaderboard', room.getLeaderboard());
     });
@@ -129,7 +141,7 @@ setInterval(() => {
     const ended = room.secondPassed();
     flush();
     const { round } = room;                                         // unless everybody left and a new game began meanwhile
-    if (ended) setTimeout(() => { if (room.round !== round) return; room.startNewRound(); flush(); console.log(`[Match] New round: ${room.map.theme} #${room.map.seed}`); }, 10000);
+    if (ended) setTimeout(() => { if (room.round !== round) return; room.startNewRound(); flush(); console.log(`[Match] New round: ${room.map.theme} #${room.map.seed}`); }, RULES.celebrateSeconds * 1000);
 }, 1000);
 
 const PORT = process.env.PORT || 3000;

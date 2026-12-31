@@ -7,6 +7,8 @@ import { Garage } from './Garage.js';
 import { MobileControls } from './MobileControls.js';
 import { AudioManager } from './AudioManager.js';
 import { setupSoundButtons } from './SoundButtons.js';
+import { LooksShop } from './LooksShop.js';
+import { LOOKS } from '../../shared/looks.mjs';
 import { toast } from './Graphics.js';
 import { SERVER, startScreenWorks, updateApp, setupBackButton } from './App.js';
 
@@ -26,12 +28,20 @@ window.addEventListener('DOMContentLoaded', () => {
     if (garage) hud.onMap = (map) => garage?.setMap(map);
     hud.buildMapPicker();
     hud.buildVehiclePicker();
+    const looks = new LooksShop({
+        wear: ({ paint, flame }) => { garage?.setPaint(paint); garage?.setFlame(flame); },
+        celebrate: (win) => {
+            if (!win) { audioManager.stopWin(); garage?.celebrate(null); return; }
+            const l = LOOKS.win[win]; audioManager.init();
+            audioManager.playWin(l, l.every * 2); garage?.celebrate(win, l.every * 2);
+        }
+    });
     // Who is playing right now, and where (just a hint: fine if it fails)
     let touched = false, asked = 0;
     for (const e of ['pointerdown', 'keydown']) window.addEventListener(e, () => { touched = true; }, { once: true });
     const ask = () => {
         asked = performance.now();
-        fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (game) return; hud.showArena(a); updateApp(a, (u) => { if (!game) hud.showUpdate(u); }, () => !touched && !game); }).catch(() => {});
+        fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (game) return; hud.showArena(a); if (a.bank) looks.start(); updateApp(a, (u) => { if (!game) hud.showUpdate(u); }, () => !touched && !game); }).catch(() => {});
     };
     ask();
     setupBackButton(() => !!game, (text) => { hud.showConnectionStatus('ok', text); });

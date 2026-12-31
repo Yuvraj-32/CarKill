@@ -4,7 +4,7 @@
 import { SERVER } from './App.js';
 
 const EVENTS = ['thoughts', 'init', 'playerJoined', 'playerLeft', 'playerRespawned', 'playerDied', 'hit', 'snap', 'leaderboard',
-    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes', 'crate', 'power'];
+    'coinCollected', 'coinsSpawned', 'coinsRemoved', 'matchTimer', 'matchEnd', 'roundReset', 'votes', 'crate', 'power', 'banked'];
 
 const WAKING = 'Waking up the server — this can take a minute…';
 
@@ -15,7 +15,7 @@ export class Network {
     _emit(event, ...args) { this._handlers[event]?.(...args); }
 
     /** Connect, and join once the promise `ready` is done. After a dropped connection it rejoins by itself. */
-    connect(name, getVehicleType, getMap, ready) {
+    connect(name, getVehicleType, getMap, ready, getPurse) {
         const s = this.socket = SERVER ? io(SERVER) : io();       // global from /socket.io/socket.io.js
         const status = (state, text) => this._emit('status', { state, text });
         // The free server sleeps when nobody plays, and needs up to a minute to wake up.
@@ -25,7 +25,7 @@ export class Network {
             met = true; clearTimeout(waking); status('ok', 'Connected');
             const { id } = s;
             await ready;
-            if (s.id === id) s.emit('playerJoin', { name, vehicleType: getVehicleType(), map: getMap() });
+            if (s.id === id) s.emit('playerJoin', { name, vehicleType: getVehicleType(), map: getMap(), ...getPurse() });
         });
         s.on('disconnect', () => status('error', 'Connection lost — reconnecting…'));
         s.on('connect_error', () => status('connecting', met ? 'No connection — trying again…' : WAKING));

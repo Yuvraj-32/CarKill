@@ -130,16 +130,17 @@ const paints = new Map();
 export const DENTS = 6;                 // how many blows a car shows at once
 /** Uniforms for one car's own damage: where it was hit (x, y, z on the car, strength) and how much health is gone (0 … 1). */
 // (All four zeros are needed: an empty Vector4 starts with w = 1, which here is a full-strength blow.)
-export const carDamage = (spec) => ({ uHits: { value: Array.from({ length: DENTS }, () => new THREE.Vector4(0, 0, 0, 0)) }, uHurt: { value: 0 }, uHalf: { value: new THREE.Vector2(spec.bodyW / 2, spec.bodyL / 2) } });
+export const carDamage = (spec) => ({ uHits: { value: Array.from({ length: DENTS }, () => new THREE.Vector4(0, 0, 0, 0)) }, uHurt: { value: 0 }, uGlow: { value: new THREE.Color(0, 0, 0) }, uHalf: { value: new THREE.Vector2(spec.bodyW / 2, spec.bodyL / 2) } });
 const UNHURT = carDamage({ bodyW: 2, bodyL: 4 });
 
-/** One material per player colour, or one of its own for a car that can be damaged. All share one compiled shader. */
-export function vehicleMaterial(color, damage = null) {
-    if (!damage && paints.has(color)) return paints.get(color);
+/** One material per paint, or one of its own for a car that can be damaged. All share one compiled shader. finish: [roughness, metal, rust] of special paint. */
+export function vehicleMaterial({ color, finish = null }, damage = null) {
+    const key = `${color}/${finish}`;
+    if (!damage && paints.has(key)) return paints.get(key);
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, envMapIntensity: 1.6 });
-    const uPaint = { value: new THREE.Color(color).multiplyScalar(0.8) };
+    const uPaint = { value: new THREE.Color(color).multiplyScalar(0.8) }, uFinish = { value: new THREE.Vector3(...(finish ?? [-1, -1, 0])) };
     m.onBeforeCompile = (s) => {
-        Object.assign(s.uniforms, { uPaint }, damage || UNHURT);
+        Object.assign(s.uniforms, { uPaint, uFinish }, damage || UNHURT);
         s.vertexShader = s.vertexShader
             .replace('#include <common>', '#include <common>\nattribute vec4 surf; varying vec4 vSurf; varying vec3 vLocal; varying float vHurt; uniform vec4 uHits[6]; uniform vec2 uHalf;')
             .replace('#include <begin_vertex>', `#include <begin_vertex>
@@ -152,13 +153,21 @@ export function vehicleMaterial(color, damage = null) {
                 }`);
         s.fragmentShader = s.fragmentShader
             .replace('#include <common>', `#include <common>
-                uniform vec3 uPaint; uniform float uHurt; varying vec4 vSurf; varying vec3 vLocal; varying float vHurt;
+                uniform vec3 uPaint; uniform vec3 uFinish; uniform float uHurt; uniform vec3 uGlow; varying vec4 vSurf; varying vec3 vLocal; varying float vHurt;
                 float h31(vec3 p) { p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
                 float grime(vec3 p) { vec3 i = floor(p), f = fract(p); f = f * f * (3. - 2. * f);
                     return mix(mix(mix(h31(i), h31(i + vec3(1,0,0)), f.x), mix(h31(i + vec3(0,1,0)), h31(i + vec3(1,1,0)), f.x), f.y),
                                mix(mix(h31(i + vec3(0,0,1)), h31(i + vec3(1,0,1)), f.x), mix(h31(i + vec3(0,1,1)), h31(i + vec3(1,1,1)), f.x), f.y), f.z); }`)
             .replace('#include <color_fragment>', `#include <color_fragment>
                 diffuseColor.rgb *= mix(vec3(1.), uPaint, vSurf.w);
+                if (uFinish.z > 0.) {       // rust: brown with ragged dark scabs, and fine orange specks where it is fresh
+                    vec3 q = vLocal + (vec3(grime(vLocal * 7.), grime(vLocal * 7. + 5.), grime(vLocal * 7. + 11.)) - .5) * .35;
+                    float fine = grime(q * 31.), old = grime(q * 2.1 + 7.) * .45 + grime(q * 6.) * .25 + grime(q * 15.) * .18 + fine * .12;
+                    float fresh = grime(q * 12. + 21.) * .45 + grime(q * 47.) * .55, k = uFinish.z * vSurf.w;
+                    diffuseColor.rgb *= mix(1., .6 + .8 * fine, k);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.085, .032, .016) * vColor.rgb, smoothstep(.44, .60, old) * .85 * k);
+                    diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.62, .19, .035) * vColor.rgb, smoothstep(.60, .80, fresh) * .55 * k);
+                }
                 float wear = grime(vLocal * 5.) * .65 + grime(vLocal * 17.) * .35;
                 float dust = smoothstep(.45, .85, wear) * smoothstep(1.5, .3, vLocal.y) * step(vSurf.z, .01);
                 diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.27, .20, .13) * (.35 + vColor.r * .65), dust * .5);
@@ -171,13 +180,14 @@ export function vehicleMaterial(color, damage = null) {
                     broken = step(.01, vSurf.z) * max(step(.28, vHurt), step(.7, uHurt) * step(0., vLocal.x * vLocal.z));     // a blow near it, or badly hurt: one in front, one behind
                     diffuseColor.rgb *= 1. - broken * .85;
                 }`)
-            .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = clamp(mix(vSurf.x + (wear - .5) * .22 + dust * .45, .42, bare), .06, 1.);')
-            .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = mix(vSurf.y * (1. - dust * .7), .85, bare);')
+            .replace('#include <roughnessmap_fragment>', 'vec2 made = mix(vSurf.xy, uFinish.xy, vSurf.w * step(0., uFinish.x)); float roughnessFactor = clamp(mix(made.x + (wear - .5) * .22 + dust * .45, .42, bare), .06, 1.);')
+            .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = mix(made.y * (1. - dust * .7), .85, bare);')
             .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
                 if (vHurt > .02) normal = normalize(normal + (vec3(grime(vLocal * 8.), grime(vLocal * 8. + 9.), grime(vLocal * 8. + 19.)) - .5) * vHurt * 1.2);`)
-            .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vSurf.z * (1. - broken);');
+            .replace('#include <emissivemap_fragment>', `totalEmissiveRadiance += vColor.rgb * vSurf.z * (1. - broken);
+                totalEmissiveRadiance += uGlow * (.10 + 1.0 * pow(1. - abs(dot(normalize(vViewPosition), normal)), 2.));        // the winner shines`);
     };
-    m.customProgramCacheKey = () => 'vehicle'; m.userData.color = color;
-    if (!damage) { m.userData.shared = true; paints.set(color, m); }
+    m.customProgramCacheKey = () => 'vehicle'; m.userData.paint = { color, finish };
+    if (!damage) { m.userData.shared = true; paints.set(key, m); }
     return m;
 }

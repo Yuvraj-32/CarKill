@@ -13,6 +13,9 @@
   in the rain, with slightly slippery streets) and Toy Land (a toy world of studded bricks)
 - Power-ups, only in Toy Land: drive into a crate, then press **E** (or the extra button on a
   phone) to use it. Nitro, Repair, Shield or Shockwave, one at a time; numbers are in `shared/powers.mjs`
+- Coin bank: coins you still have when a round ends are kept, and buy looks only (paint, nitro flames, and
+  the celebration round your car when you win) under LOOKS on the start screen. What is sold and what it costs is in `shared/looks.mjs`
+- After each round the winner alone can drive for 12 seconds (`RULES.celebrateSeconds`) while everybody watches
 - Pick a map on the start screen: an empty arena loads it straight away, otherwise
   it counts as your vote for the next round
 - Three kinds of crash: a head-on hurts both cars (the faster one more), a rear hit hurts the car in front
@@ -53,6 +56,10 @@ Open http://localhost:3000
   Only a change in `mobile/android` needs a new APK: raise `SHELL` in `shared/version.mjs` and `versionCode` in
   `build.gradle`, and attach the new `Wreckoning.apk` to a GitHub release. The app then shows a download button.
   Raise `PROTOCOL` in `shared/version.mjs` when a change would break older installed apps.
+
+**Coin bank**: set the environment variable `BANK_KEY` to a long random text (16 characters or more). Each player's
+purse is kept in their own browser and signed with this key (`server/bank.mjs`), so there is no database. Without the
+key a live server has no bank and hides LOOKS; changing it empties every purse. At home a key is made in `data/bank.key`.
 
 The server reads `process.env.PORT` and falls back to `3000`, so it works on
 either host without code changes.

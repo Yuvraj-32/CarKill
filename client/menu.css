@@ -250,3 +250,49 @@
 #vehicle-info::before { content: ""; position: absolute; z-index: -1; inset: -40px -50px -40px -34px; background: radial-gradient(closest-side, rgba(4, 4, 10, 0.62), rgba(4, 4, 10, 0.4) 55%, transparent); pointer-events: none; }
 
 @media (max-height: 420px) { .get-apk { margin: 2px 0 0; padding: 3px 8px; } #menu-screen #play-btn.updating { height: 44px; } }
+
+/* ---- LOOKS: kept coins → paint, flames, celebrations (LooksShop.js) ---- */
+#menu-brand #looks-btn { width: auto; padding: 0 11px; font: 800 12px var(--ui-font); color: #fff; white-space: nowrap; border-color: rgba(255, 211, 90, 0.6); }
+#looks-btn b, #looks-coins { color: #ffd76a; }
+#looks-btn[hidden], #looks-buy[hidden] { display: none; }
+#looks-panel { display: none; grid-row: -2; grid-column: 1 / -1; padding: 12px 14px; background: rgba(8, 8, 16, 0.86); border: 1px solid rgba(255, 255, 255, 0.18); border-radius: 14px; }
+#menu-screen.looking #looks-panel { display: block; }
+#menu-screen.looking :is(#vehicle-grid, #map-section, #play-btn, #vehicle-info) { display: none; }
+#looks-top, #looks-foot { display: flex; align-items: center; gap: 10px; }
+#looks-tabs { display: flex; gap: 6px; flex: 1; min-width: 0; }
+#looks-panel button { font-family: var(--ui-font); color: #fff; cursor: pointer; }
+#looks-tabs button, #looks-close { padding: 9px 14px; font-size: 12px; font-weight: 800; white-space: nowrap; background: rgba(255, 255, 255, 0.09); border: 2px solid transparent; border-radius: 9px; }
+#looks-tabs button.selected { border-color: var(--theme-accent); background: rgba(255, 255, 255, 0.2); }
+#looks-coins { font-size: 17px; font-weight: 800; white-space: nowrap; }
+#looks-grid { display: flex; gap: 7px; margin: 10px 0; overflow-x: auto; touch-action: pan-x; scrollbar-width: none; }
+.look-card { flex: 1 0 92px; max-width: 130px; padding: 8px 4px; background: rgba(255, 255, 255, 0.07); border: 2px solid rgba(255, 255, 255, 0.1); border-radius: 10px; }
+.look-card:hover { background: rgba(255, 255, 255, 0.15); }
+.look-card.selected { border-color: #fff; }
+.lk-pic { display: block; width: 38px; height: 38px; margin: 0 auto 6px; border-radius: 50%; box-shadow: inset 0 -5px 9px rgba(0, 0, 0, 0.32), inset 0 4px 6px rgba(255, 255, 255, 0.35); }
+.lk-rust { background-image: radial-gradient(circle at 30% 65%, #4a1c0c 12%, transparent 26%), radial-gradient(circle at 68% 34%, #57220f 10%, transparent 24%), radial-gradient(circle at 62% 76%, #e58a3c 7%, transparent 20%); }
+.lk-metal { background-image: linear-gradient(160deg, rgba(255, 255, 255, 0.9) 8%, transparent 34%, rgba(0, 0, 0, 0.5) 54%, rgba(255, 255, 255, 0.55) 72%, transparent); }
+.lk-flame { border-radius: 60% 60% 50% 50% / 95% 95% 40% 40%; background: radial-gradient(ellipse at 50% 82%, var(--core) 18%, var(--hot) 52%, transparent 74%); box-shadow: none; }
+.lk-win { font-size: 28px; line-height: 38px; text-align: center; box-shadow: none; }
+.lk-name { display: block; font-size: 10px; font-weight: 800; white-space: nowrap; }
+.lk-state { display: block; margin-top: 3px; font-size: 11px; font-weight: 700; color: rgba(255, 255, 255, 0.75); }
+.look-card.on .lk-state { color: #6fe89c; } .look-card.unowned .lk-state { color: #ffd76a; }
+#looks-foot { min-height: 38px; justify-content: space-between; }
+#looks-note { font-size: 12px; color: rgba(255, 255, 255, 0.86); }
+#menu-screen #looks-buy { flex: none; padding: 10px 20px; font-size: 14px; font-weight: 900; color: #14100a; background: linear-gradient(#ffd35a, #ff9d1e); border: 0; border-radius: 9px; }
+#menu-screen #looks-buy:disabled { background: #6d6a62; color: #fff; cursor: default; }
+#looks-panel button:focus-visible, #looks-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+@media (max-width: 768px) and (orientation: portrait) {
+  #looks-panel { grid-row: 3 / -1; padding: 10px; }
+  #looks-top { flex-wrap: wrap; } #looks-tabs { flex: 1 0 100%; } #looks-tabs button { flex: 1; padding: 9px 2px; font-size: 11px; }
+  #looks-coins { flex: 1; } .look-card { flex-basis: 84px; }
+  #menu-brand #looks-btn { padding: 0 7px; font-size: 10px; } #menu-brand .sound-btns { gap: 5px; }
+}
+@media (max-height: 500px) and (orientation: landscape) {
+  #looks-panel { padding: 7px 10px; }
+  #looks-tabs button, #looks-close { padding: 6px 10px; font-size: 11px; } #looks-grid { margin: 6px 0; }
+  .look-card { flex-basis: 78px; padding: 4px 2px; } .lk-pic { width: 26px; height: 26px; margin-bottom: 3px; } .lk-win { font-size: 20px; line-height: 26px; }
+  .lk-name { font-size: 9px; } .lk-state { margin-top: 1px; font-size: 10px; }
+  #looks-foot { min-height: 30px; } #looks-note { font-size: 11px; } #menu-screen #looks-buy { padding: 7px 14px; font-size: 12px; }
+  #menu-brand .sound-btns { gap: 5px; } #menu-brand #looks-btn { width: auto; padding: 0 7px; font-size: 10px; }
+}

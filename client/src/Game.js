@@ -4,7 +4,7 @@
 // ============================================================================
 import * as THREE from 'three';
 import { World } from './World.js';
-import { Car, colorHexToIndex } from './Car.js';
+import { Car } from './Car.js';
 import { loadModels, loadMapModels, loadVehicle, hasVehicle } from './Models.js';
 import { Network } from './Network.js';
 import { HUD } from './HUD.js';
@@ -18,6 +18,9 @@ import { vehicleSpec, VEHICLES, VEHICLE_IDS } from '../../shared/vehicles.mjs';
 import { MAPS } from '../../shared/maps.mjs';
 import { POWERS } from '../../shared/powers.mjs';
 import { Crates, setShield } from './Powers.js';
+import { purse } from './Purse.js';
+import { Celebration } from './Celebration.js';
+import { LOOKS, FREE } from '../../shared/looks.mjs';
 
 // The physics engine is big: start fetching it while the menu is showing.
 const rapierReady = import('rapier').then(async (m) => { const R = m.default ?? m; await R.init(); return R; });
@@ -70,7 +73,7 @@ export class Game {
         this.network = new Network();
         this._setupNetwork();
         this.loading = new LoadingScreen(vehicleType, 'ontouchstart' in window || navigator.maxTouchPoints > 0);
-        this.network.connect(playerName, () => this.vehicleType, () => this.vote, this._getReady());
+        this.network.connect(playerName, () => this.vehicleType, () => this.vote, this._getReady(), () => ({ save: purse.save, looks: purse.looks }));
 
         this.clock = new THREE.Clock();
         this.running = true;
@@ -185,6 +188,8 @@ export class Game {
             this.particles.clearAllCoins();
             d.coins.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value));
             this.hud.updateMatchTimer(d.timeLeft);
+            this._endOver();
+            if (d.ending) this._end(d.ending);
             this._waiting.splice(0).forEach(fn => fn());
             if (!this._looping) {
                 this._looping = true;
@@ -217,29 +222,49 @@ export class Game {
         on('hit', (d) => this._onHit(d));
         on('crate', (d) => this._onCrate(d));
         on('power', (d) => this._onPower(d));
+        on('banked', ({ save, added }) => { purse.keep(save); this.hud.showBanked(added, purse.coins); });
         on('thoughts', (list) => { if (this._watching) this.hud.showThoughts(list); });
         on('leaderboard', (d) => this.hud.updateLeaderboard(d, net.id));
         on('coinCollected', ({ coins }) => { this.hud.updateCoins(this.coins = coins); this.audio?.playCoin(); });
         on('coinsSpawned', (list) => list.forEach(c => this.particles.addCoin(c.id, c.x, c.z, c.value)));
         on('coinsRemoved', (ids) => this.particles.removeCoins(ids));
         on('matchTimer', (d) => this.hud.updateMatchTimer(d.timeLeft));
-        on('matchEnd', (d) => {
-            this.hud.showWinnerBanner(d.winnerName, d.kills, d.votes, this.vote, (map) => this.network.vote(this.vote = map));
-            this._celebrated = this.cars[d.winnerId] || null;
-            for (const id of ['city', 'toy']) loadMapModels(id).catch(() => {});          // one of them may be next: fetch it during the celebration
-        });
+        on('matchEnd', (d) => this._end(d));
         on('votes', (votes) => this.hud.updateVotes(votes));
         on('roundReset', async (d) => {
             this._loadingMap = true;
             await Promise.all([this._fetchMap(d.map.theme), this._fetchVehicles(d.players)]);
             this._loadingMap = false;
-            this.hud.hideWinnerBanner();
-            this._celebrated = null;
+            this._endOver();
             this.particles.clearAllCoins();
             this._startMap(d.map, d.crates);
             d.players.forEach(p => this._placePlayer(p));
             this._waiting.splice(0).forEach(fn => fn());
         });
+    }
+
+    // ---- The end of a round: the winner drives a lap of honour, everybody else watches
+
+    _end(d) {
+        const car = this.cars[d.winnerId] ?? null, me = d.winnerId === this.network.id;
+        this._endOver();
+        this._celebrated = car; this.ending = true;
+        this.sim.physics.lockAllBut(d.winnerId);
+        this.hud.hideDeath();
+        this.hud.showWinnerBanner(d, me, this.vote, (map) => this.network.vote(this.vote = map));
+        if (car) this._startParty(car);
+        for (const id of ['city', 'toy']) loadMapModels(id).catch(() => {});          // one of them may be next: fetch it during the celebration
+        if (car) this.audio?.playWin(this.party.look, (d.seconds ?? 10) - 0.5);
+    }
+    _startParty(car) {
+        this.party?.destroy();
+        this.party = new Celebration(this.scene, this.particles, car.spec, LOOKS.win[car.looks.win] ?? LOOKS.win[FREE.win], car.damage.uGlow);
+    }
+    _endOver() {
+        this.ending = false; this._celebrated = null;
+        this.party?.destroy(); this.party = null;
+        this.audio?.stopWin();
+        this.hud.hideWinnerBanner();
     }
 
     /** Models only this map uses; one more try if the connection hiccups. */
@@ -279,11 +304,11 @@ export class Game {
     _redraw(id) {
         const old = this.cars[id];
         if (!old || old.model === old.type || !hasVehicle(old.type)) return;
-        const own = id === this.network.id, car = this.cars[id] = new Car(this.scene, old.type, colorHexToIndex(old.colour), own);
-        Object.assign(car, { id, colour: old.colour, name: old.name, health: old.health, maxHealth: old.maxHealth, speed: old.speed });
+        const own = id === this.network.id, car = this.cars[id] = new Car(this.scene, old.type, own, old.looks);
+        Object.assign(car, { id, name: old.name, health: old.health, maxHealth: old.maxHealth, speed: old.speed });
         car.setNameTag(own ? this.playerName : old.name || 'Player');
         car.group.position.copy(old.group.position); car.group.quaternion.copy(old.group.quaternion); car.group.visible = old.group.visible;
-        if (this._celebrated === old) this._celebrated = car;
+        if (this._celebrated === old) { this._celebrated = car; this._startParty(car); }
         car.damage.uHits.value.forEach((h, i) => h.copy(old.damage.uHits.value[i]));
         old.destroy();
     }
@@ -295,8 +320,8 @@ export class Game {
         if (!hasVehicle(p.vehicleType)) loadVehicle(p.vehicleType).then(() => this._redraw(p.id)).catch(() => {});
         if (!car || car.type !== p.vehicleType || car.model !== car.type) {
             car?.destroy();
-            car = this.cars[p.id] = new Car(this.scene, p.vehicleType, colorHexToIndex(p.color), own);
-            car.id = p.id; car.colour = p.color;
+            car = this.cars[p.id] = new Car(this.scene, p.vehicleType, own, p.looks);
+            car.id = p.id;
             car.setNameTag(own ? this.playerName : p.name || 'Player');
             car.name = p.name;
         }
@@ -315,6 +340,7 @@ export class Game {
     }
 
     _removePlayer(id) {
+        if (this.cars[id] && this.cars[id] === this._celebrated) { this._celebrated = null; this.party?.destroy(); this.party = null; }
         this.cars[id]?.destroy();
         delete this.cars[id];
         this.sim.remove(id);
@@ -447,6 +473,7 @@ export class Game {
         }
 
         // 3. Everything around them
+        if (this.party && this._celebrated) this.party.update(delta, this._celebrated.group.position);
         this._updateCamera(delta);
         this.particles.update(delta);
         this.marks.update(delta);
@@ -481,8 +508,8 @@ export class Game {
     }
 
     _nitro(id, car, delta) {
-        const v = this.sim.physics.getState(id).v, dir = _look.set(0, 0, 1).applyQuaternion(car.group.quaternion);
-        for (let n = delta * 70 + Math.random(); n > 1; n--) for (const pipe of car.exhaustPipes) this.particles.spawnNitro(pipe.getWorldPosition(_v), dir, v[0], v[2]);
+        const v = this.sim.physics.getState(id).v, dir = _look.set(0, 0, 1).applyQuaternion(car.group.quaternion), flame = LOOKS.flame[car.looks.flame] ?? LOOKS.flame.fire;
+        for (let n = delta * 70 + Math.random(); n > 1; n--) for (const pipe of car.exhaustPipes) this.particles.spawnNitro(pipe.getWorldPosition(_v), dir, v[0], v[2], flame);
     }
 
     /** Our car has just been destroyed: throw it into the air, then show the shop. */
@@ -497,15 +524,15 @@ export class Game {
         this.dying = null;
         this.isDead = true;
         car.group.visible = false;
-        this.hud.showDeath(d.killer, this.coins);
+        if (!this.ending) this.hud.showDeath(d.killer, this.coins);
     }
 
     _updateCamera(delta) {
         const cam = this.camera;
-        if (this._celebrated?.group.parent) {
-            this._orbit = (this._orbit || 0) + delta * 0.8;
+        if (this._celebrated?.group.parent && this._celebrated !== this.player) {
+            this._orbit = (this._orbit || 0) + delta * 0.5;
             const p = this._celebrated.group.position;
-            cam.position.set(p.x + Math.sin(this._orbit) * 18, p.y + 8, p.z + Math.cos(this._orbit) * 18);
+            cam.position.set(p.x + Math.sin(this._orbit) * 11.5, p.y + 7.5, p.z + Math.cos(this._orbit) * 11.5);
             cam.lookAt(p.x, p.y + 1.5, p.z);
             return;
         }

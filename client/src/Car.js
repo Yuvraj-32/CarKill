@@ -6,9 +6,10 @@ import * as THREE from 'three';
 import { getContactShadowMaterial } from './Graphics.js';
 import { carDamage, hasVehicle, vehicleGeometry, vehicleMaterial, wheelBlur } from './Models.js';
 import { vehicleSpec, wheelLayout } from '../../shared/vehicles.mjs';
+import { LOOKS, FREE } from '../../shared/looks.mjs';
 
 // Where things sit on each model (metres): exhaust tips, headlight beam, name tag
-const LOOK = {
+export const LOOK = {
     car:    { exhaust: [0.50, 0.37, -2.28], beam: [0.98, 2.2], tagY: 2.6 },
     pickup: { exhaust: [0.93, 1.98, -0.68], beam: [1.06, 2.4], tagY: 3.0 },
     van:    { exhaust: [0.68, 0.38, -2.68], beam: [1.10, 2.6], tagY: 3.5 },
@@ -36,26 +37,10 @@ const beamMaterial = new THREE.ShaderMaterial({
     }`
 });
 
-// Color palette matching server
-const COLOR_PALETTE = [
-    0xe74c3c, 0x3498db, 0x2ecc71, 0xf39c12, 0x9b59b6,
-    0xe67e22, 0x1abc9c, 0xfd79a8, 0x00cec9, 0x6c5ce7
-];
-
-const COLOR_HEX_MAP = {
-    '#e74c3c': 0, '#3498db': 1, '#2ecc71': 2, '#f39c12': 3, '#9b59b6': 4,
-    '#e67e22': 5, '#1abc9c': 6, '#fd79a8': 7, '#00cec9': 8, '#6c5ce7': 9
-};
-
 const _pos = new THREE.Vector3(), _vel = new THREE.Vector3(), _inv = new THREE.Quaternion();
 
-export function colorHexToIndex(hex) {
-    return COLOR_HEX_MAP[hex] !== undefined ? COLOR_HEX_MAP[hex] : 0;
-}
-
-export function getColor(index) {
-    return COLOR_PALETTE[index % COLOR_PALETTE.length];
-}
+/** The paint with this id, for vehicleMaterial(). */
+export const paintOf = (id) => LOOKS.paint[id] ?? LOOKS.paint[FREE.paint];
 
 const MAX_STEP = 0.3;            // most a wheel is turned in one picture, rad: well under half the gap between two spokes
 
@@ -65,8 +50,9 @@ export class Car {
     /** Set by the map: lights matter. */
     static night = false;
 
-    /** @param {boolean} isLocal - true for the player's own car */
-    constructor(scene, type, colorIndex, isLocal) {
+    /** @param looks what they wear: { paint, flame, win }   @param {boolean} isLocal - true for the player's own car */
+    constructor(scene, type, isLocal, looks = FREE) {
+        this.looks = looks;
         this.scene = scene;
         this.type = LOOK[type] ? type : 'car';
         /** Which model is drawn: the car stands in until the right one has loaded. */
@@ -86,8 +72,8 @@ export class Car {
         this.chassis = new THREE.Group();       // body; tumbles when wrecked
         this.group.add(this.chassis);
         this.damage = carDamage(spec);
-        this._skin = vehicleMaterial(getColor(colorIndex), this.damage);        // only this car's: it shows its dents
-        this._build(this._skin, vehicleMaterial(getColor(colorIndex)));
+        this._skin = vehicleMaterial(paintOf(looks.paint), this.damage);        // only this car's: it shows its dents
+        this._build(this._skin, vehicleMaterial(paintOf(looks.paint)));
 
         // Baked contact shadow (soft AO blob) under the car
         this.contactShadow = new THREE.Mesh(shadowPlane, getContactShadowMaterial());
@@ -123,7 +109,7 @@ export class Car {
         this.wheelPivots = [];      // FL, FR, RL, RR — same order as the physics
         this.wheels = [];
         const name = this.model + '_wheel', still = vehicleGeometry(name, 'still');
-        this._fast = vehicleMaterial(wheelMaterial.userData.color, carDamage(spec));      // this car's own: it fades with speed
+        this._fast = vehicleMaterial(wheelMaterial.userData.paint, carDamage(spec));      // this car's own: it fades with speed
         Object.assign(this._fast, { transparent: true, depthWrite: false, opacity: 0 });
         this.blurs = [];
         wheelLayout(spec).forEach(({ x, z }) => {

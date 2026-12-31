@@ -47,7 +47,8 @@ function puffMaterial() {
 const _viewport = new THREE.Vector4();
 
 export class ParticleSystem {
-    constructor(scene) {
+    /** @param blasts false: no explosions here, so no light for them */
+    constructor(scene, blasts = true) {
         this.scene = scene;
 
         this.dustTint = [0.36, 0.29, 0.21];     // set per arena theme
@@ -82,7 +83,7 @@ export class ParticleSystem {
         this._blasts = []; // { ring, light, age, life }
         // One reusable flash light: adding lights on the fly would rebuild every shader.
         this._flash = new THREE.PointLight(0xff8822, 0, 45);
-        scene.add(this._flash);
+        if (blasts) scene.add(this._flash);
     }
 
     // -------------------------------------------------------------------------
@@ -96,6 +97,9 @@ export class ParticleSystem {
         this._positions.set([x, y, z], i * 3); this._vel.set([vx, vy, vz], i * 3); this._tints.set(tint, i * 3);
         this._look[i * 4 + 3] = Math.random();
     }
+
+    /** One particle of a kind above, for effects that live elsewhere (Celebration.js). */
+    emit(kind, ...rest) { this._spawn(KINDS[kind], ...rest); }
 
     // -------------------------------------------------------------------------
     // Effects
@@ -202,9 +206,9 @@ export class ParticleSystem {
     // ---- Power-ups ----
 
     /** Nitro: a flame out of the exhaust. dir: the way the car points. */
-    spawnNitro(p, dir, vx, vz) {
+    spawnNitro(p, dir, vx, vz, { hot, core }) {
         const back = rnd(5, 9);
-        this._spawn(KINDS.flame, p.x, p.y, p.z, vx - dir.x * back + spread(0.6), rnd(0, 0.8), vz - dir.z * back + spread(0.6), Math.random() < 0.3 ? [0.3, 0.9, 3] : [3, rnd(0.6, 1.5), 0.04], rnd(0.16, 0.36), 1.25);
+        this._spawn(KINDS.flame, p.x, p.y, p.z, vx - dir.x * back + spread(0.6), rnd(0, 0.8), vz - dir.z * back + spread(0.6), Math.random() < 0.3 ? core : [hot[0], hot[1] * rnd(0.6, 1.5), hot[2]], rnd(0.16, 0.36), 1.25);
     }
 
     /** Bright bits in one colour rising round a car: picked up, mended, shield gone. */

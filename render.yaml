@@ -10,3 +10,5 @@ services:
         value: production
       - key: PORT
         value: 10000
+      - key: BANK_KEY          # signs the coins players keep; changing it empties every purse
+        generateValue: true

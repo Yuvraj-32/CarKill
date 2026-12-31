@@ -112,11 +112,9 @@
 
   <!-- ========== WINNER BANNER ========== -->
   <div id="winner-banner">
-    <div id="winner-crown">👑</div>
-    <div id="winner-title">MATCH WINNER</div>
-    <div id="winner-name">Player</div>
-    <div id="winner-kills">0 KILLS</div>
-    <div id="winner-subtitle">New round starting — vote for the map</div>
+    <div id="winner-who"><span id="winner-crown">👑</span><span id="winner-name">Player</span><span id="winner-kills">0 KILLS</span></div>
+    <div id="winner-notes"><span id="winner-drive"></span><span id="winner-bank" hidden></span></div>
+    <div id="winner-next"></div>
     <div id="map-vote"></div>
   </div>
 
@@ -168,7 +166,7 @@
     <header id="menu-brand">
       <h1 id="menu-title">WRECKONING</h1>
       <p id="menu-subtitle">VEHICULAR COMBAT ARENA</p>
-      <div class="sound-btns"><button type="button" data-sound="music"></button><button type="button" data-sound="vehicle"></button></div>
+      <div class="sound-btns"><button type="button" data-sound="music"></button><button type="button" data-sound="vehicle"></button><button type="button" id="looks-btn" hidden>🎨 LOOKS <b>🪙 <span data-purse>0</span></b></button></div>
     </header>
 
     <div id="name-section">
@@ -197,6 +195,13 @@
     <div id="vehicle-grid" role="listbox" aria-label="Vehicles"></div>
 
     <button id="play-btn">PLAY</button>
+
+    <!-- Kept coins → paint, flames, celebrations (LooksShop.js) -->
+    <section id="looks-panel" aria-label="Looks">
+      <div id="looks-top"><div id="looks-tabs" role="tablist"></div><span id="looks-coins">🪙 <span data-purse>0</span></span><button type="button" id="looks-close">✓ DONE</button></div>
+      <div id="looks-grid"></div>
+      <div id="looks-foot"><span id="looks-note" aria-live="polite"></span><button type="button" id="looks-buy" hidden></button></div>
+    </section>
   </div>
 
   <!-- ========== SCRIPTS ========== -->

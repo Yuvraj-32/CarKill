@@ -4,13 +4,14 @@
 // ============================================================================
 import * as THREE from 'three';
 import { createStudioEnvironment, getContactShadowMaterial } from './Graphics.js';
-import { loadVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
-import { getColor } from './Car.js';
+import { carDamage, loadVehicle, vehicleGeometry, vehicleMaterial } from './Models.js';
+import { LOOK, paintOf } from './Car.js';
+import { Celebration } from './Celebration.js';
+import { ParticleSystem } from './Particles.js';
+import { LOOKS } from '../../shared/looks.mjs';
 import { ToyStage } from './ToyStage.js';
 import { MAPS, MAP_IDS } from '../../shared/maps.mjs';
 import { VEHICLES, wheelLayout } from '../../shared/vehicles.mjs';
-
-const PAINT = { car: 0, super: 1, hotrod: 4, buggy: 3, pickup: 6, monster: 2, van: 8, fire: 0, tank: 2, plough: 5, bus: 3 };
 
 // Linear colours. city: 0 = mountains, 1 = towers; fall: m/s the weather drops (negative = rises)
 const MOODS = {
@@ -40,7 +41,7 @@ export class Garage {
         this.u = { uTime: { value: 0 }, uAspect: { value: 1 }, uHorizon: { value: 0 }, uCentre: { value: 0 }, uTop: c([0, 0, 0]), uLow: c([0, 0, 0]), uShape: c([0, 0, 0]), uDust: c([1, 1, 1]), uAccent: c([1, 1, 1]),
                    uCity: { value: 0 }, uSun: { value: 0 }, uFlash: { value: 0 }, uPhase: { value: 0 }, uStreak: { value: 0 }, uToy: { value: 0 }, uPixels: { value: 600 } };
         this.accent = new THREE.Color(1, 1, 1);
-        this._backdrop(); this._lights(); this._floor(); this._weather(); this.toy = new ToyStage(this.scene);
+        this._backdrop(); this._lights(); this._floor(); this._weather(); this.toy = new ToyStage(this.scene); this.fx = new ParticleSystem(this.scene, false);
         this.yaw = -.65; this.push = 0; this.drop = 1; this.dist = 0; this._bolt = 9; this._nextBolt = 3; this._cycle = 0; this._frames = 0;
 
         this._onResize = () => this._layout();
@@ -160,25 +161,56 @@ export class Garage {
 
     // ---- Vehicle -----------------------------------------------------------
 
+    /** Paint from the looks shop, bought or just tried on. */
+    setPaint(id) {
+        this.paint = id;
+        if (!this.car) return;
+        const m = vehicleMaterial(paintOf(id), this.car.shine);
+        for (const { g } of [this.car, this.twin]) g.traverse(o => { if (o.isMesh) o.material = m; });
+    }
+
+    /** Nitro flames out of the exhausts, or null: the same ones as in a match. The car turns its tail to us and stays that way. */
+    setFlame(id) {
+        const on = LOOKS.flame[id] ?? null;
+        if (on && !this.flame) { const to = 2.45; this.turnTo = this.yaw + Math.atan2(Math.sin(to - this.yaw), Math.cos(to - this.yaw)); }
+        if (!on) this.turnTo = null;
+        this.flame = on;
+    }
+    /** A celebration (shared/looks.mjs) round the car for some seconds; null stops it. */
+    celebrate(id, seconds = 0) {
+        this.party?.destroy(); this.party = null;
+        if (LOOKS.win[id] && this.car) { this.party = new Celebration(this.scene, this.fx, this.spec, LOOKS.win[id], this.car.shine.uGlow); this.partyLeft = seconds; }
+    }
+    _burn(dt) {
+        if (this.party) { this.party.update(dt, this.car.g.position); if ((this.partyLeft -= dt) < 0) this.celebrate(null); }
+        if (this.flame && this.car && !this.car.g.position.y) {
+            const [x, y, z] = LOOK[this.type].exhaust, sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+            for (const side of [-1, 1]) for (let n = dt * 70 + Math.random(); n > 1; n--) this.fx.spawnNitro(_v.set(side * x * cos + z * sin, y + this.car.body.position.y, z * cos - side * x * sin), { x: sin, z: cos }, 0, 0, this.flame);
+        }
+        this.fx.update(dt);
+    }
+
     /** Put another vehicle on the stage as soon as its model has arrived. */
     async show(type) {
         this.wanted = type;
         try { await loadVehicle(type); } catch { return; }
         if (this.wanted !== type || !this.running) return;
-        const paint = vehicleMaterial(getColor(PAINT[type] ?? 1)), spec = VEHICLES[type];
+        const spec = VEHICLES[type], shine = carDamage(spec), paint = vehicleMaterial(paintOf(this.paint), shine);
         const build = (low) => {
             const g = new THREE.Group(), body = new THREE.Mesh(vehicleGeometry(`${type}_body${low}`), paint), wheels = []; g.add(body);
             wheelLayout(spec).forEach(({ x, z, front }) => { const w = new THREE.Mesh(vehicleGeometry(`${type}_wheel${low}`), paint); w.position.set(x, spec.wheelR, z); w.rotation.y = (x < 0 ? Math.PI : 0) + (front ? .38 : 0); g.add(w); wheels.push(w); });
-            return { g, body, wheels };
+            return { g, body, wheels, shine };
         };
-        const car = build('');
+        const car = build(''), worn = this.paint;
         // No hitch when it appears; some drivers never report back, so don't wait for ever.
         const compiling = this.renderer.compileAsync(car.g, this.camera, this.scene).catch(() => {});
         this._busy = Promise.all([this._busy, compiling]);
         await Promise.race([compiling, new Promise(r => setTimeout(r, 1500))]);
         if (this.wanted !== type || !this.running) return;
+        this.celebrate(null);
         if (this.car) this.scene.remove(this.car.g, this.mirror);
-        this.spec = spec; this.car = car; this.twin = build('_low');
+        this.spec = spec; this.car = car; this.twin = build('_low'); this.type = type;
+        if (this.paint !== worn) this.setPaint(this.paint);         // changed while it was loading
         this.mirror = new THREE.Group(); this.mirror.scale.y = -1; this.mirror.add(this.twin.g);
         this.scene.add(this.car.g, this.mirror);
         this.shadow.scale.set(spec.bodyW * 1.9, 1, spec.bodyL * 1.4);
@@ -200,12 +232,19 @@ export class Garage {
         this.dist ||= this.want; this.lookY = high * .46;
         cam.aspect = W / H; cam.setViewOffset(W, H, W / 2 - (s.left + s.width / 2), H / 2 - (s.top + s.height * .52), W, H);
         this.u.uAspect.value = W / H; this.u.uCentre.value = (s.left + s.width / 2) / W * 2 - 1; this.u.uPixels.value = H * this.renderer.getPixelRatio() / (2 * tan);
+        if (this.car) this._draw(true);          // a new size wipes the picture: don't leave it empty until the next frame
+    }
+
+    _draw(sky) {
+        const r = this.renderer;
+        if (sky) { r.setRenderTarget(this.sky); r.render(this.skyScene, this.camera); r.setRenderTarget(null); }
+        r.render(this.scene, this.camera);
     }
 
     _drag(el) {
         let x = null;
         el.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) return; x = e.clientX; el.setPointerCapture?.(e.pointerId); });
-        el.addEventListener('pointermove', (e) => { if (x === null) return; const d = (e.clientX - x) * .009; this.yaw += d; this.push = d * 22; x = e.clientX; });
+        el.addEventListener('pointermove', (e) => { if (x === null) return; const d = (e.clientX - x) * .009; this.turnTo = null; this.yaw += d; this.push = d * 22; x = e.clientX; });
         for (const n of ['pointerup', 'pointercancel']) el.addEventListener(n, () => { x = null; });
     }
 
@@ -225,7 +264,8 @@ export class Garage {
         if ((this._nextBolt -= dt) < 0) { this._nextBolt = 5 + Math.random() * 8; this._bolt = 0; }
         const b = this._bolt += dt, flash = this.calm ? 0 : m.bolt * (Math.max(0, 1 - Math.abs(b - .07) / .07) * .6 + Math.max(0, 1 - Math.abs(b - .3) / .16)); u.uFlash.value = flash; this.key.intensity = 2.3 + flash * 2.5;
 
-        this.push *= Math.exp(-dt * 2.4); this.yaw += ((this.calm ? 0 : .22) + this.push) * dt;
+        this.push *= Math.exp(-dt * 2.4); this.yaw += ((this.calm || this.flame ? 0 : .22) + this.push) * dt;
+        if (this.turnTo != null) this.yaw += (this.turnTo - this.yaw) * (1 - Math.exp(-dt * 5));
         this.dist += (this.want - this.dist) * (1 - Math.exp(-dt * 7));
         if (this.car) {
             // It drops onto the stage and settles on its springs
@@ -233,10 +273,10 @@ export class Garage {
             for (const c of [this.car, this.twin]) { c.g.rotation.y = this.yaw; c.g.position.y = fall; c.body.position.y = dip; }
             this.shadow.rotation.y = this.yaw; this.shadow.scale.y = 1;
         }
+        this._burn(dt);
         const cam = this.camera, d = this.dist; cam.position.set(0, this.lookY + d * .17, d); cam.lookAt(0, this.lookY, 0); this.ring.position.z = -4.6; this.ring.scale.setScalar(Math.min(1.15, d / 15.5)); cam.updateMatrixWorld();
         this.u.uHorizon.value = _v.set(0, cam.position.y, -1e5).project(cam).y;
-        if ((this._skyDue = !this._skyDue) === false) { this.renderer.setRenderTarget(this.sky); this.renderer.render(this.skyScene, cam); this.renderer.setRenderTarget(null); }
-        this.renderer.render(this.scene, cam);
+        this._draw((this._skyDue = !this._skyDue) === false);
         if (this.car) this._keepSmooth(now);
     }
 
@@ -252,7 +292,7 @@ export class Garage {
     destroy() {
         this.running = false; window.removeEventListener('resize', this._onResize); this.canvas.remove();
         // three.js trips over materials that vanish while they are still compiling
-        Promise.resolve(this._busy).then(() => { this.toy.dispose(); this.scene.environment.dispose(); this.sky.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss(); });
+        Promise.resolve(this._busy).then(() => { this.toy.dispose(); this.fx.destroy(); this.scene.environment.dispose(); this.sky.dispose(); this.renderer.dispose(); this.renderer.forceContextLoss(); });
     }
 }
 const _v = new THREE.Vector3(), _c = new THREE.Color();

@@ -108,6 +108,23 @@ test('round ends, resets everyone and builds a new map', () => {
     assert.notEqual(room.map.seed, old); assert.equal(room.players.get('A').kills, 0); assert.equal(room.matchState, 'playing'); room.step(); room.removePlayer('A'); room.step();
 });
 
+test('after a round only the winner drives, and nobody can be hurt, fall for good or respawn', () => {
+    const room = new GameRoom({ bots: 1 }); clearLayout(room); for (const id of ['A', 'B', 'C']) room.addPlayer(id, id, 'car');
+    put(room, 'A', 60, 60, 0); put(room, 'B', 90, 60, 0); let k = 1;
+    const go = (n) => { for (let i = 0; i < n; i++, k++) { for (const id of ['A', 'B', 'C']) room.queueInputs(id, k, [[1, 0]]); room.step(); } };
+    go(40);
+    const A = room.players.get('A'), C = room.players.get('C'); A.kills = 2; A.health = 0; C.health = 0; for (const p of [A, C]) room.physics.setEnabled(p.id, false);
+    room.matchTimeLeft = 1; room.drainMessages(); assert.equal(room.secondPassed(), true);
+    const said = room.drainMessages(), end = said.find(m => m.event === 'matchEnd').data; assert.equal(end.winnerId, 'A'); assert.ok(end.seconds >= 10 && end.seconds <= 15);
+    assert.ok(A.health > 0 && said.findIndex(m => m.event === 'playerRespawned') < said.findIndex(m => m.event === 'matchEnd'), 'a wrecked winner is put back first');
+    assert.equal(room.respawn('C', 'car'), false);
+    put(room, 'A', 60, 60, 0); go(60); const b = room.physics.getState('B').p, a = room.physics.getState('A').p; go(120);
+    const b2 = room.physics.getState('B').p, a2 = room.physics.getState('A').p;
+    assert.ok(Math.hypot(b2[0] - b[0], b2[2] - b[2]) < 0.1, 'B is locked'); assert.ok(Math.hypot(a2[0] - a[0], a2[2] - a[2]) > 10, 'A drives');
+    put(room, 'A', 120, 128); go(300); assert.ok(A.health > 0); assert.equal(A.kills, 2); assert.equal(room.getEnding().winnerId, 'A');
+    room.startNewRound(); assert.equal(room.getEnding(), null); assert.equal(room.physics.solo, undefined, 'free again'); assert.ok(C.health > 0);
+});
+
 // Real players join a world that is already running. (Rapier froze those cars once.)
 const drives = (room, id) => {
     put(room, id, 60 + 25 * [...room.players.keys()].indexOf(id), 60, 0);

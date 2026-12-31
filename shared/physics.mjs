@@ -194,6 +194,9 @@ export class ArenaPhysics {
         if (car) car.input = input;
     }
 
+    /** From now on only this car drives (null: none). The others brake hard and stay where they are. For this map only. */
+    lockAllBut(id) { this.solo = id; }
+
     /** Nitro: stronger and faster for this long. */
     boost(id, seconds) { const car = this.cars.get(id); if (car) car.boost = seconds; }
 
@@ -214,6 +217,12 @@ export class ArenaPhysics {
     }
 
     // ---- Simulation --------------------------------------------------------
+
+    _hold(car) {
+        const v = car.body.linvel(), w = car.body.angvel(), k = 0.9;
+        car.input = NEUTRAL; car.boost = 0;
+        car.body.setLinvel({ x: v.x * k, y: v.y, z: v.z * k }, true); car.body.setAngvel({ x: w.x, y: w.y * k, z: w.z }, true);
+    }
 
     _drive(car) {
         const { spec: s, body, vehicle: v, input } = car;
@@ -293,6 +302,7 @@ export class ArenaPhysics {
     step() {
         for (const car of this.cars.values()) {
             if (!car.enabled) continue;
+            if (this.solo !== undefined && car.id !== this.solo) this._hold(car);
             this._drive(car);
             car.vehicle.updateVehicle(DT);
             const v = car.body.linvel();
