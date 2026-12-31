@@ -14,6 +14,13 @@ const mine = APP ? fetch('/bundle.json').then(r => r.json()).then(b => b.version
 /** The start screen works: a newly fetched version may stay (otherwise the app goes back to the last one). */
 export async function startScreenWorks() { const v = await mine; if (v) plugin('Updater')?.ready({ version: v }).catch(() => {}); }
 
+const WAITING = 'wreckoning.waiting';      // a fetched version that has not been started yet
+/** Fetched last time while somebody was busy: start it now, without waiting for the server (it may be asleep). */
+export async function startWaitingVersion() {
+    let v; try { v = localStorage.getItem(WAITING); localStorage.removeItem(WAITING); } catch { /* no storage */ }
+    if (v && v !== await mine) await plugin('Updater')?.use({ version: v }).catch(() => {});       // one try: it may be gone after a new APK
+}
+
 /**
  * Is this copy of the game older than the server's? Then replace it by itself (Updater.java).
  * @param arena what /arena said  @param show ({ state, part, must, retry, apk }) draws it; state: 'loading' | 'later' | 'failed' | 'apk'
@@ -41,7 +48,7 @@ export function updateApp(arena, show, mayRestart) {
             const list = await fetch(`${SERVER}/app/manifest.json`).then(r => { if (!r.ok) throw new Error(`Answer ${r.status}`); return r.json(); });
             await updater.install({ ...list, server: SERVER });
             if (must || mayRestart()) await updater.use({ version: list.version });
-            else show({ state: 'later', must });              // the next start takes it
+            else { try { localStorage.setItem(WAITING, list.version); } catch { /* no storage */ } show({ state: 'later', must }); }     // the next start takes it
         } catch (e) {
             console.warn('No update:', e);
             show({ state: 'failed', must, retry: run, apk: arena.apk && apk });

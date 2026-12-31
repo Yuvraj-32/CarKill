@@ -93,6 +93,20 @@ test('river kills, and its coins land somewhere reachable', () => {
     for (const c of m.find(e => e.event === 'coinsSpawned').data) assert.ok(c.z < RIVER.z1 || c.z > RIVER.z2, `coin in river ${c.z}`);
 });
 
+test('a fall gives the kill to the opponent who did the most damage', () => {
+    const room = new GameRoom(); clearLayout(room);
+    for (const [id, type] of [['V', 'tank'], ['A', 'car'], ['B', 'car']]) room.addPlayer(id, id, type);
+    const p = (id) => room.players.get(id);
+    const hurt = (from, times) => { for (let i = 0; i < times; i++) { for (const q of room.players.values()) q.invulnerableUntil = 0; room._hitCooldowns.clear(); put(room, from, 60, 60); put(room, 'V', 60, 82, Math.PI / 2); put(room, from === 'A' ? 'B' : 'A', 250, 40); for (let n = 0; n < 130; n++) { room.queueInputs(from, ++seq, [[1, 0]]); room.step(); } } };
+    let seq = 0; const fall = (type) => { room.drainMessages(); room._hazardDeath({ id: 'V', type }); return events(room, 'playerDied')[0]; };
+    hurt('A', 2); hurt('B', 1); assert.ok(p('V').health > 0 && p('V').hurtBy.get('A') > p('V').hurtBy.get('B') && p('V').hurtBy.get('B') > 0, 'both hurt it, A more');
+    p('V').kills = 2; const coins = p('A').coins, d = fall('river');
+    assert.deepEqual([d.killerId, d.killerName, d.hazard], ['A', 'A', 'river']); assert.deepEqual([p('A').kills, p('B').kills, p('V').kills, p('V').deaths], [1, 0, 1, 1]); assert.equal(p('A').coins, coins + RULES.killReward);
+    room._spawn(p('V')); assert.equal(fall('pit').killerId, null, 'a new life starts clean'); assert.equal(p('A').kills, 1);
+    room._spawn(p('V')); hurt('A', 2); hurt('B', 1); room.removePlayer('A'); assert.equal(fall('pit').killerId, 'B', 'A left: the next one'); assert.equal(p('B').kills, 1);
+    room._spawn(p('V')); hurt('B', 1); p('V').power = 'repair'; room.usePower('V'); assert.equal(p('V').health, p('V').maxHealth); assert.equal(fall('pit').killerId, null, 'repaired to full: nothing to claim');
+});
+
 test('cheating and junk input cannot move a car faster or crash the server', () => {
     const run = (perTick) => { const room = new GameRoom(); clearLayout(room); room.addPlayer('A', 'A', 'car'); put(room, 'A', 20, 60, Math.PI / 2); let seq = 1;
         for (let i = 0; i < 180; i++) { for (let k = 0; k < perTick; k++) room.queueInputs('A', seq++, [[99, 0]]); room.step(); } return room.physics.getState('A').p[0]; };
@@ -364,6 +378,30 @@ test('a shockwave throws near cars away, not far, loading or own ones, and nobod
         const b = now('B'); assert.ok(b.p[0] > 158, `${type} thrown to ${b.p[0].toFixed(1)}`); assert.ok(1 - 2 * (b.q[0] ** 2 + b.q[2] ** 2) > 0.8, `${type} rolled over`);
         assert.ok(Math.hypot(now('C').p[0] - 150, now('C').p[2] - 104) < 1.5, 'far away'); assert.ok(Math.hypot(now('D').p[0] - 150, now('D').p[2] - 85) < 1.5, 'still loading'); assert.ok(Math.hypot(now('A').p[0] - 150, now('A').p[2] - 90) < 1.5);
     }
+});
+
+test('a shockwave does damage: more up close, a shield stops it, and it can wreck', () => {
+    const room = flatToy(); for (const id of ['A', 'B', 'C', 'D', 'E']) room.addPlayer(id, id, 'car');
+    const p = (id) => room.players.get(id); for (const q of room.players.values()) q.invulnerableUntil = 0;
+    put(room, 'A', 150, 90); put(room, 'B', 154, 90); put(room, 'C', 150, 100); put(room, 'D', 146, 90); put(room, 'E', 200, 90); drive(room, 'A', 20);
+    p('D').shieldUntil = room.tick + 600; const wave = () => { room.drainMessages(); p('A').power = 'shock'; room.usePower('A'); return room.drainMessages(); };
+    const hits = wave().filter(m => m.event === 'hit').map(m => m.data); assert.equal(hits.length, 3);
+    const lost = (id) => p(id).maxHealth - p(id).health; assert.ok(lost('B') > lost('C') && lost('C') >= 10 && lost('B') <= POWERS.shock.damage, `${lost('B')} ${lost('C')}`);
+    assert.deepEqual([lost('A'), lost('D'), lost('E'), p('D').shieldUntil], [0, 0, 0, 0]); assert.deepEqual(hits.find(h => h.victimId === 'D').blocked, ['D']);
+    put(room, 'B', 154, 90); put(room, 'C', 250, 40); put(room, 'D', 250, 60); p('B').health = 5; const m = wave();
+    assert.equal(m.find(e => e.event === 'playerDied').data.killerId, 'A'); assert.equal(p('A').kills, 1); assert.equal(p('A').coins, RULES.killReward);
+});
+
+test('a shockwave that throws a car into the river gives its user the kill', () => {
+    const room = flatToy(); for (const id of ['A', 'B', 'C']) room.addPlayer(id, id, 'car');
+    const p = (id) => room.players.get(id), x = 60, z = RIVER.z1 - 5;
+    const ready = () => { for (const q of room.players.values()) q.invulnerableUntil = 0; put(room, 'C', 250, 40); put(room, 'A', x, z - 5); put(room, 'B', x, z); drive(room, 'A', 5); room.drainMessages(); };
+    ready(); p('B').hurtBy.set('C', 30); p('A').power = 'shock'; assert.ok(room.usePower('A')); drive(room, 'A', 240);
+    const d = events(room, 'playerDied'); assert.equal(d.length, 1); assert.deepEqual([d[0].killerId, d[0].victimId, d[0].hazard], ['A', 'B', 'river'], 'before the one who did damage');
+    assert.deepEqual([p('A').kills, p('C').kills], [1, 0]);
+    room._spawn(p('B')); assert.equal(p('B').thrownBy, null); ready(); put(room, 'B', x, z - 14); p('A').power = 'shock'; room.usePower('A'); assert.equal(p('B').thrownBy.id, 'A');
+    room.physics.step(); put(room, 'B', 200, 60); drive(room, 'A', POWERS.shock.claim * 60 + 5); p('B').hurtBy.set('C', 30); room.drainMessages(); room._hazardDeath({ id: 'B', type: 'pit' });
+    assert.equal(events(room, 'playerDied')[0].killerId, 'C', 'long after the push only damage counts');
 });
 
 test('the browser follows a car with nitro as well as one without', () => {

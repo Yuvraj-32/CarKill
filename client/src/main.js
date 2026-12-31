@@ -10,7 +10,7 @@ import { setupSoundButtons } from './SoundButtons.js';
 import { LooksShop } from './LooksShop.js';
 import { LOOKS } from '../../shared/looks.mjs';
 import { toast } from './Graphics.js';
-import { SERVER, startScreenWorks, updateApp, setupBackButton } from './App.js';
+import { SERVER, startWaitingVersion, startScreenWorks, updateApp, setupBackButton } from './App.js';
 
 let game = null;
 let audioManager = new AudioManager();
@@ -43,6 +43,7 @@ window.addEventListener('DOMContentLoaded', () => {
         asked = performance.now();
         fetch(`${SERVER}/arena`).then(r => r.json()).then(a => { if (game) return; hud.showArena(a); if (a.bank) looks.start(); updateApp(a, (u) => { if (!game) hud.showUpdate(u); }, () => !touched && !game); }).catch(() => {});
     };
+    startWaitingVersion();
     ask();
     setupBackButton(() => !!game, (text) => { hud.showConnectionStatus('ok', text); });
     setupSoundButtons(audioManager, toast);

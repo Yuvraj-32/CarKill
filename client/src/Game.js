@@ -353,7 +353,7 @@ export class Game {
         }
         const at = _v.fromArray(d.at), mine = d.victimId === this.network.id || d.attackerId === this.network.id;
         // Normally our own simulation has already shown this crash; if not, show it now.
-        if (performance.now() - (this._crashShown.get(pairOf(d.attackerId, d.victimId)) ?? -1e9) > 600) {
+        if (d.type !== 'shock' && performance.now() - (this._crashShown.get(pairOf(d.attackerId, d.victimId)) ?? -1e9) > 600) {
             this.particles.spawnCrash(at, Math.min(1, d.force / 45));
             if (mine) this._feelCrash(Math.min(1, d.force / 45));
         }
@@ -361,9 +361,11 @@ export class Game {
         if (!mine) return;
         this.audio?.fight();
         if (d.blocked?.includes(this.network.id)) { this.hud.showBlocked(); this.audio?.playPower('blocked'); return; }
-        const hit = d.victimId === this.network.id, taken = hit ? d.damage : d.attackerDamage, dealt = hit ? d.attackerDamage : d.damage;
+        const hit = d.victimId === this.network.id, taken = hit ? d.damage : d.attackerDamage, own = hit ? d.attackerDamage : d.damage, now = performance.now();
+        // One shockwave can hurt several cars: show the sum.
+        const dealt = d.type === 'shock' && own ? this._wave = { sum: own + (now - (this._wave?.at ?? -1e9) < 100 ? this._wave.sum : 0), at: now } : { sum: own };
         if (taken) this.flash = 0.5;
-        this.hud.showCrash(d.type, dealt, taken);
+        this.hud.showCrash(d.type, dealt.sum, taken);
     }
 
     // ---- Power-ups ----
@@ -393,7 +395,8 @@ export class Game {
     }
 
     _onPlayerDied(d) {
-        this.hud.addKill(d.killerName, d.victimName);
+        const fell = d.killerId && d.hazard;          // fell, but an opponent had hurt them and gets the point
+        this.hud.addKill(d.killerName, d.victimName, fell ? (d.hazard === 'river' ? '🌊' : '💀') : '💥');
         const car = this.cars[d.victimId], at = new THREE.Vector3().fromArray(d.at);
         at.y = Math.max(at.y, 0) + 0.6;
         if (d.hazard) this.particles.spawnBlast(at, 1.8); else { this.particles.spawnExplosion(at); if (at.y < 1.2 && Math.abs(at.z - 150) > 14) this.marks.scorch(at.x, at.z, 3.4 + Math.random()); }
@@ -403,7 +406,7 @@ export class Game {
         car.health = 0;
         if (d.victimId !== this.network.id) { car.group.visible = false; return; }
         car.group.visible = true;
-        this.dying = { time: 0, vy: d.hazard ? 20 : 12, spin: (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 5), killer: d.killerName };
+        this.dying = { time: 0, vy: d.hazard ? 20 : 12, spin: (Math.random() < 0.5 ? -1 : 1) * (6 + Math.random() * 5), killer: d.killerName + (fell ? (d.hazard === 'river' ? ' (you fell in the river)' : ' (you fell in the pit)') : '') };
         this.shake = 2.5; this.flash = 1;
         // Fetch what this player can afford now, one by one, so the next ride is ready in time.
         VEHICLE_IDS.filter(id => VEHICLES[id].price <= this.coins).reduce((last, id) => last.then(() => loadVehicle(id)).catch(() => {}), Promise.resolve());

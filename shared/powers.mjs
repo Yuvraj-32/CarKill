@@ -11,11 +11,16 @@ export const POWERS = {
               heal: 0.4 },                                    // share of full health
     shield: { name: 'SHIELD',    icon: '🛡️', color: '#2b9bff', about: 'Blocks the next hit',
               seconds: 10 },
-    shock:  { name: 'SHOCKWAVE', icon: '💥', color: '#b04dff', about: 'Throws nearby cars away',
-              radius: 12, push: 22, lift: 3.5 }               // m, m/s given to a middle-weight car right beside it
+    shock:  { name: 'SHOCKWAVE', icon: '💥', color: '#b04dff', about: 'Damages nearby cars and throws them away',
+              radius: 12, push: 22, lift: 3.5,                // m, m/s given to a middle-weight car right beside it
+              damage: 20,                                     // right beside it; half of that at the edge
+              claim: 5 }                                      // s: who falls into the river or a pit this soon after was pushed in
 };
 export const POWER_IDS = Object.keys(POWERS);
 export const CRATE = { range: 3.2, backAfter: 12 };            // m to pick one up; seconds until the next one lies there
+
+/** Damage a shockwave does to a car `d` metres away. */
+export const shockDamage = (d) => POWERS.shock.damage * (1 - 0.5 * Math.min(1, d / POWERS.shock.radius));
 
 /** Speed (m/s: x, z) a shockwave at `from` gives a car of `mass` kg at `to`, or null when it is too far away. */
 export function shockPush(from, to, mass) {

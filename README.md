@@ -12,12 +12,15 @@
 - 5 maps: Wasteland, Toxic Zone, Ash Storm, Neon Rain (a city square at night,
   in the rain, with slightly slippery streets) and Toy Land (a toy world of studded bricks)
 - Power-ups, only in Toy Land: drive into a crate, then press **E** (or the extra button on a
-  phone) to use it. Nitro, Repair, Shield or Shockwave, one at a time; numbers are in `shared/powers.mjs`
+  phone) to use it. Nitro, Repair, Shield or Shockwave, one at a time; numbers are in `shared/powers.mjs`.
+  A shockwave also does damage: 20 right beside it, 10 at its edge
 - Coin bank: coins you still have when a round ends are kept, and buy looks only (paint, nitro flames, and
   the celebration round your car when you win) under LOOKS on the start screen. What is sold and what it costs is in `shared/looks.mjs`
 - After each round the winner alone can drive for 12 seconds (`RULES.celebrateSeconds`) while everybody watches
 - Pick a map on the start screen: an empty arena loads it straight away, otherwise
   it counts as your vote for the next round
+- River or pit: an instant wreck and one point less. If opponents had damaged you, the one who did the most damage gets the kill;
+  a car thrown in by a shockwave counts for whoever used it
 - Three kinds of crash: a head-on hurts both cars (the faster one more), a rear hit hurts the car in front
   more, and a hit in the side hurts most. Speed and weight count too
 - Handbrake (Space, or DRIFT on a phone) for sliding around corners

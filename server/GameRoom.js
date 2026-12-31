@@ -8,7 +8,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { ArenaPhysics, TICK_RATE, cleanInput } from '../shared/physics.mjs';
 import { buildLayout, findSpawn, openHeading, RIVER, HALF } from '../shared/layout.mjs';
 import { MAP_IDS, validMap } from '../shared/maps.mjs';
-import { POWERS, POWER_IDS, CRATE } from '../shared/powers.mjs';
+import { POWERS, POWER_IDS, CRATE, shockDamage } from '../shared/powers.mjs';
 import { VEHICLES, START_VEHICLE, vehicleSpec, validVehicle } from '../shared/vehicles.mjs';
 import { CRASH, crashDamage } from '../shared/crash.mjs';
 import { wear } from '../shared/looks.mjs';
@@ -197,6 +197,8 @@ export class GameRoom {
         p.queue.length = 0;
         p.throttle = p.steer = p.hand = 0;
         p.power = null; p.shieldUntil = 0;
+        p.thrownBy = null;                                  // { id, until }: whose shockwave threw this car, and how long that counts
+        p.hurtBy = new Map();                               // opponent's id → damage they did to this car
     }
 
     /** Respawn after death, optionally buying another vehicle. */
@@ -270,7 +272,7 @@ export class GameRoom {
             return 0;
         };
         const toP1 = through(p1, toA), toP2 = through(p2, toB);
-        p1.health = Math.max(0, p1.health - toP1); p2.health = Math.max(0, p2.health - toP2);
+        this._hurt(p1, b, toP1); this._hurt(p2, a, toP2);
         const [attacker, victim, damage, attackerDamage] = aHits ? [p1, p2, toP2, toP1] : [p2, p1, toP1, toP2];
         this._say('hit', { attackerId: attacker.id, victimId: victim.id, type, damage: r2(damage), attackerDamage: r2(attackerDamage),
                            force: r2(force), at: [r2(at.x), r2(at.y), r2(at.z)], ...(blocked.length && { blocked }) });
@@ -282,13 +284,29 @@ export class GameRoom {
         for (const [from, to] of dead) this._die(to, from.id, from.name);
     }
 
+    _hurt(p, from, damage) {
+        if (!damage) return;
+        p.health = Math.max(0, p.health - damage);
+        const sum = (p.hurtBy.get(from) ?? 0) + damage; p.hurtBy.delete(from); p.hurtBy.set(from, sum);      // latest last
+    }
+
     _hazardDeath({ id, type }) {
         const p = this.players.get(id);
         if (!p || p.health <= 0) return;
         if (this.isLoading(p) || this.ending) { this._spawn(p); this._say('playerRespawned', this.describe(p)); return; }     // pushed in before its driver could see anything, or while celebrating
         if (p.kills > 0) p.kills--;
         p.health = 0;
+        const thrower = p.thrownBy && this.tick <= p.thrownBy.until && this.players.get(p.thrownBy.id);
+        const by = thrower || this._mostDamage(p);         // thrown in by a shockwave, or else: jumping in is no way out, whoever hurt this car most gets the wreck
+        if (by) { by.kills++; by.coins += RULES.killReward; this._die(p, by.id, by.name, type); return; }
         this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);
+    }
+
+    /** The opponent who did this car the most damage in this life; equal → the latest one. null: nobody, or they left. */
+    _mostDamage(p) {
+        let best = null, most = 0;
+        for (const [id, damage] of p.hurtBy) if (damage >= most && this.players.has(id)) { best = this.players.get(id); most = damage; }
+        return best;
     }
 
     _die(victim, killerId, killerName, hazard = null) {
@@ -357,11 +375,30 @@ export class GameRoom {
         if (kind === 'repair' && p.health >= p.maxHealth) return false;         // nothing to mend: keep it
         p.power = null;
         if (kind === 'nitro') this.physics.boost(id, seconds);
-        if (kind === 'repair') p.health = Math.min(p.maxHealth, p.health + p.maxHealth * heal);
+        if (kind === 'repair') { p.health = Math.min(p.maxHealth, p.health + p.maxHealth * heal); if (p.health >= p.maxHealth) p.hurtBy.clear(); }      // as good as new: nothing to claim
         if (kind === 'shield') p.shieldUntil = this.tick + seconds * TICK_RATE;
-        if (kind === 'shock') this.physics.shock(id, [...this.players.values()].filter(o => now < o.invulnerableUntil).map(o => o.id));
+        if (kind === 'shock') {
+            const thrown = this.physics.shock(id, [...this.players.values()].filter(o => now < o.invulnerableUntil).map(o => o.id));
+            for (const o of thrown) this.players.get(o).thrownBy = { id, until: this.tick + POWERS.shock.claim * TICK_RATE };
+            this._say('power', { id, kind, at: this.physics.getState(id).p.map(r2) });
+            this._shockHurts(p, thrown.map(o => this.players.get(o)));
+            return true;
+        }
         this._say('power', { id, kind, at: this.physics.getState(id).p.map(r2) });
         return true;
+    }
+
+    _shockHurts(p, thrown) {
+        const [x, , z] = this.physics.getState(p.id).p, dead = [];
+        for (const o of thrown) {
+            const at = this.physics.getState(o.id).p, blocked = this.tick < o.shieldUntil, damage = blocked ? 0 : shockDamage(Math.hypot(at[0] - x, at[2] - z));
+            if (blocked) o.shieldUntil = 0;
+            this._hurt(o, p.id, damage);
+            this._say('hit', { attackerId: p.id, victimId: o.id, type: 'shock', damage: r2(damage), attackerDamage: 0, force: 0, at: at.map(r2), ...(blocked && { blocked: [o.id] }) });
+            this.crew.hit(p, o, 'shock', damage, 0);
+            if (o.health <= 0) dead.push(o);
+        }
+        for (const o of dead) { p.kills++; p.coins += RULES.killReward; this._die(o, p.id, p.name); }
     }
 
     getCrates() { return this.crates.map(c => c.power); }

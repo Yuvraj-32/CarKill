@@ -46,7 +46,7 @@ export class Crew {
         for (const [me, foe] of [[attacker, victim], [victim, attacker]]) {
             const b = this.bots.get(me.id);
             if (!b) continue;
-            b.mind.hit({ who: foe.id, mine: me === attacker, type });
+            if (type !== 'shock') b.mind.hit({ who: foe.id, mine: me === attacker, type });
             const [dealt, taken] = me === attacker ? [damage, attackerDamage] : [attackerDamage, damage];
             b.mind.score(foe.id, 100 * (dealt / foe.maxHealth - taken / me.maxHealth));
             const t = this._tracker(b, foe.id);
@@ -55,7 +55,7 @@ export class Crew {
         }
     }
 
-    /** A wreck, or a fall (killer: null): the end of a clash. Call before lose(). */
+    /** A wreck, or a fall (killer: whoever hurt them most, or null): the end of a clash. Call before lose(). */
     died(victim, killer) {
         for (const b of this.bots.values()) {
             const who = b.mind.clash?.now?.who;

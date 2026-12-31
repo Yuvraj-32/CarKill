@@ -6,7 +6,7 @@ import { MAPS, MAP_IDS, validMap } from '../../shared/maps.mjs';
 import { POWERS } from '../../shared/powers.mjs';
 import { VEHICLES, VEHICLE_IDS, START_VEHICLE, vehicleStats } from '../../shared/vehicles.mjs';
 
-const CRASH_NAMES = { headOn: 'HEAD-ON', rear: 'REAR HIT', side: 'SIDE HIT' };
+const CRASH_NAMES = { headOn: 'HEAD-ON', rear: 'REAR HIT', side: 'SIDE HIT', shock: 'SHOCKWAVE' };
 const MAP_KEY = 'wreckoning.map', NAME_KEY = 'wreckoning.name';
 const remember = (key, value) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
 const recall = (key) => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -244,10 +244,10 @@ export class HUD {
 
     // ---- Kill Feed ----
 
-    addKill(killerName, victimName) {
+    addKill(killerName, victimName, icon = '💥') {
         this._addFeedMessage(
             '<span class="kf-killer">' + this._escapeHtml(killerName) + '</span>' +
-            ' <span class="kf-icon">💥</span> ' +
+            ' <span class="kf-icon">' + icon + '</span> ' +
             '<span class="kf-victim">' + this._escapeHtml(victimName) + '</span>',
             'kf-kill'
         );
