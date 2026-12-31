@@ -203,7 +203,7 @@ export class GameRoom {
         p.queue.length = 0;
         p.throttle = p.steer = p.hand = 0;
         p.power = null; p.shieldUntil = 0;
-        p.thrownBy = null;                                  // { id, until }: whose shockwave threw this car, and how long that counts
+        p.thrownBy = null;                                  // { id, until }: who pushed this car last (or threw it with a shockwave), and how long that counts
         p.hurtBy = new Map();                               // opponent's id → damage they did to this car
     }
 
@@ -255,7 +255,12 @@ export class GameRoom {
             this.physics.setInput(p.id, input);
         }
         const { impacts, hazards } = this.physics.step();
-        for (const hit of impacts) if (hit.b) this._resolveHit(hit);
+        for (const hit of impacts) if (hit.b) {
+            if (hit.speedA >= CRASH.pushSpeed) this._pushed(hit.a, hit.b);
+            if (hit.speedB >= CRASH.pushSpeed) this._pushed(hit.b, hit.a);
+            this._resolveHit(hit);
+        }
+        if (this.tick % 6 === 0) for (const { from, to } of this.physics.pushes()) this._pushed(from, to);      // a long, slow shove
         for (const h of hazards) this._hazardDeath(h);
         if (this.tick % 6 === 0 && !this.ending) { this._collectCoins(); this._collectCrates(); }
     }
@@ -290,6 +295,12 @@ export class GameRoom {
         dead.forEach(([from, to], i) => this._die(to, from.id, from.name, null, paid[i]));
     }
 
+    /** `from` shoved `to`: a fall soon after is theirs, damage or not. */
+    _pushed(from, to) {
+        const p = this.players.get(to);
+        if (p && this.players.has(from)) p.thrownBy = { id: from, until: this.tick + CRASH.pushClaim * TICK_RATE };
+    }
+
     _hurt(p, from, damage) {
         if (!damage) return;
         p.health = Math.max(0, p.health - damage);
@@ -303,7 +314,7 @@ export class GameRoom {
         if (p.kills > 0) p.kills--;
         p.health = 0;
         const thrower = p.thrownBy && this.tick <= p.thrownBy.until && this.players.get(p.thrownBy.id);
-        const by = thrower || this._mostDamage(p);         // thrown in by a shockwave, or else: jumping in is no way out, whoever hurt this car most gets the wreck
+        const by = thrower || this._mostDamage(p);         // pushed or thrown in, or else: jumping in is no way out, whoever hurt this car most gets the wreck
         if (by) { this._die(p, by.id, by.name, type, this._pay(by, p)); return; }
         this._die(p, null, type === 'river' ? '🌊 The River' : '💀 The Pit', type);
     }

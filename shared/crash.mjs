@@ -5,6 +5,8 @@
 import { ramWeight } from './vehicles.mjs';
 
 export const CRASH = {
+    pushSpeed: 0.5,                        // m/s towards the other car from which touching it is a push
+    pushClaim: 3,                          // s: who falls into the river or a pit this soon after a push was pushed in
     minHitSpeed: 3,                        // m/s closing speed below which a bump is harmless
     minDamage: 10,
     headOn: 0.6, rear: 1, side: 1.4,       // damage by crash type; a head-on hurts both cars

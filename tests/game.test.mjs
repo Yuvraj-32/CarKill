@@ -5,6 +5,7 @@ import { GameRoom, RULES } from '../server/GameRoom.js';
 import { ClientSim, unpackCar } from '../shared/prediction.mjs';
 import { VEHICLES, VEHICLE_IDS, START_VEHICLE } from '../shared/vehicles.mjs';
 import { crash as watchCrash } from '../training/crash_feel.mjs';
+import { CRASH } from '../shared/crash.mjs';
 import { createSeededRng, HALF, RIVER, buildLayout, CITY, CRATES, RAMPS } from '../shared/layout.mjs';
 import { POWERS, POWER_IDS, CRATE } from '../shared/powers.mjs';
 
@@ -93,18 +94,37 @@ test('river kills, and its coins land somewhere reachable', () => {
     for (const c of m.find(e => e.event === 'coinsSpawned').data) assert.ok(c.z < RIVER.z1 || c.z > RIVER.z2, `coin in river ${c.z}`);
 });
 
-test('a fall gives the kill to the opponent who did the most damage', () => {
+test('a fall long after the last push gives the kill to the opponent who did the most damage', () => {
     const room = new GameRoom(); clearLayout(room);
     for (const [id, type] of [['V', 'tank'], ['A', 'car'], ['B', 'car']]) room.addPlayer(id, id, type);
     const p = (id) => room.players.get(id);
     const hurt = (from, times) => { for (let i = 0; i < times; i++) { for (const q of room.players.values()) q.invulnerableUntil = 0; room._hitCooldowns.clear(); put(room, from, 60, 60); put(room, 'V', 60, 82, Math.PI / 2); put(room, from === 'A' ? 'B' : 'A', 250, 40); for (let n = 0; n < 130; n++) { room.queueInputs(from, ++seq, [[1, 0]]); room.step(); } } };
-    let seq = 0; const fall = (type) => { room.drainMessages(); room._hazardDeath({ id: 'V', type }); return events(room, 'playerDied')[0]; };
+    let seq = 0; const fall = (type) => { room.tick += CRASH.pushClaim * 60 + 1; room.drainMessages(); room._hazardDeath({ id: 'V', type }); return events(room, 'playerDied')[0]; };
     hurt('A', 2); hurt('B', 1); assert.ok(p('V').health > 0 && p('V').hurtBy.get('A') > p('V').hurtBy.get('B') && p('V').hurtBy.get('B') > 0, 'both hurt it, A more');
     p('V').kills = 2; const coins = p('A').coins, d = fall('river');
     assert.deepEqual([d.killerId, d.killerName, d.hazard], ['A', 'A', 'river']); assert.deepEqual([p('A').kills, p('B').kills, p('V').kills, p('V').deaths], [1, 0, 1, 1]); assert.equal(p('A').coins, coins + RULES.killReward);
     room._spawn(p('V')); assert.equal(fall('pit').killerId, null, 'a new life starts clean'); assert.equal(p('A').kills, 1);
     room._spawn(p('V')); hurt('A', 2); hurt('B', 1); room.removePlayer('A'); assert.equal(fall('pit').killerId, 'B', 'A left: the next one'); assert.equal(p('B').kills, 1);
     room._spawn(p('V')); hurt('B', 1); p('V').power = 'repair'; room.usePower('V'); assert.equal(p('V').health, p('V').maxHealth); assert.equal(fall('pit').killerId, null, 'repaired to full: nothing to claim');
+});
+
+test('pushing a car into the river or a pit gives the kill, however gently', () => {
+    const room = new GameRoom(); clearLayout(room); for (const id of ['A', 'V', 'C']) room.addPlayer(id, id, 'car');
+    const p = (id) => room.players.get(id); let seq = 0;
+    const go = (x, z, ax, az, yaw, ticks, throttle, driver = 'A') => {
+        for (const q of room.players.values()) { if (q.health <= 0) room._spawn(q); q.invulnerableUntil = 0; }
+        room._hitCooldowns.clear(); put(room, 'C', 250, 40); put(room, 'V', x, z, yaw); put(room, 'A', ax, az, yaw); p('V').hurtBy.clear(); p('V').thrownBy = p('A').thrownBy = null; p('V').hurtBy.set('C', 30); room.drainMessages();
+        const died = []; for (let i = 0; i < ticks && !died.length; i++) { for (const id of ['A', 'V']) room.queueInputs(id, ++seq, [[id === driver ? throttle : 0, 0]]); room.step(); died.push(...events(room, 'playerDied')); }
+        return died[0];
+    };
+    const z = RIVER.z1 - 12, shove = go(60, z, 60, z - 5, 0, 900, 0.35);
+    assert.ok(shove, 'it went in'); assert.deepEqual([shove.killerId, shove.victimId, shove.hazard], ['A', 'V', 'river'], 'before the one who did damage'); assert.equal(p('A').kills, 1);
+    const own = go(60, RIVER.z1 - 12, 60, RIVER.z1 - 17.5, 0, 600, 1, 'V');
+    assert.deepEqual([own.victimId, own.killerId], ['V', 'C'], 'drove in alone: only damage counts');
+    const rammer = go(60, z - 30, 60, z, 0, 900, 1, 'V');
+    assert.ok(rammer); assert.notDeepEqual([rammer.victimId, rammer.killerId], ['V', 'A'], 'a parked car pushes nobody');
+    room._spawn(p('V')); room._pushed('A', 'V'); room.tick += CRASH.pushClaim * 60 + 1; room.drainMessages(); room._hazardDeath({ id: 'V', type: 'pit' });
+    assert.equal(events(room, 'playerDied')[0].killerId, null, 'long after the push it no longer counts');
 });
 
 test('most wanted: the leader pays more the longer they live, and the crown moves on', () => {

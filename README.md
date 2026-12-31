@@ -19,8 +19,8 @@
 - After each round the winner alone can drive for 12 seconds (`RULES.celebrateSeconds`) while everybody watches
 - Pick a map on the start screen: an empty arena loads it straight away, otherwise
   it counts as your vote for the next round
-- River or pit: an instant wreck and one point less. If opponents had damaged you, the one who did the most damage gets the kill;
-  a car thrown in by a shockwave counts for whoever used it
+- River or pit: an instant wreck and one point less. Whoever pushed you in (or threw you with a shockwave) gets the kill,
+  even without any damage. Nobody did? Then it goes to the opponent who had damaged you most
 - MOST WANTED: the leader (from 2 kills) wears a crown and everybody can see where they are. Wrecking them pays 15 coins, 5 more
   for every 30 seconds they stay alive, 40 at most (`RULES.wanted`)
 - Final minute: all coins count double and the music speeds up

@@ -8,7 +8,7 @@
 // ============================================================================
 import { ARENA_SIZE, ARENA_MARGIN, HALF, RIVER, BRIDGES, RAMPS } from './layout.mjs';
 import { vehicleSpec, wheelLayout } from './vehicles.mjs';
-import { describeCrash } from './crash.mjs';
+import { CRASH, describeCrash } from './crash.mjs';
 import { POWERS, shockPush } from './powers.mjs';
 
 export const TICK_RATE = 60;
@@ -360,6 +360,22 @@ export class ArenaPhysics {
         let touching = false;
         this.world.contactPairsWith(car.shell, (other) => { this.world.contactPair(car.shell, other, (m) => { touching ||= m.numContacts() > 0; }); });
         return touching;
+    }
+
+    /** Who is shoving whom right now: touching, and both going the pusher's way. @returns {{ from, to }[]} */
+    pushes() {
+        const out = [];
+        for (const a of this.cars.values()) if (a.enabled) this.world.contactPairsWith(a.shell, (other) => {
+            const b = this._byCollider.get(other.handle);
+            if (!b || b === a || !b.enabled) return;
+            let touching = false;
+            this.world.contactPair(a.shell, b.shell, (m) => { touching ||= m.numContacts() > 0; });
+            if (!touching) return;
+            const pa = a.body.translation(), pb = b.body.translation(), dx = pb.x - pa.x, dz = pb.z - pa.z, len = Math.hypot(dx, dz) || 1;
+            const { x, z } = this._touch(a, b, dx / len, dz / len), along = (v) => v.x * x + v.z * z;
+            if (along(a.body.linvel()) >= CRASH.pushSpeed && along(b.body.linvel()) >= CRASH.pushSpeed) out.push({ from: a.id, to: b.id });
+        });
+        return out;
     }
 
     /** Where two cars touch, and the level direction of the push from a to b (given: from centre to centre). */
